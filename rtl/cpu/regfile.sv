@@ -49,7 +49,7 @@ module regfile (
     logic [3:0]  f;                 // {Z, N, H, C}
     logic [15:0] sp, pc;
 
-    // ================ Writes ================
+    // ---------------- Writes ----------------
     // Reset values are the state the boot ROM leaves behind
     always_ff @(posedge clk) begin
         if (rst) begin
