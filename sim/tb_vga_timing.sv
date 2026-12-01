@@ -52,7 +52,7 @@ module tb_vga_timing;
         // Idle level check: sync lines sit high before sync starts
         if (hsync !== 1'b1 || vsync !== 1'b1) fail("sync lines should idle high");
 
-        while (frames < 2) begin
+        while (frames < 20) begin
             // ---- look at the current pixel ----
             if (active) active_cnt++;
             if (!hsync) hs_low++;
@@ -102,7 +102,7 @@ module tb_vga_timing;
 
     // Safety net: two frames take about 8.4 ms
     initial begin
-        #50_000_000;
+        #500_000_000;
         $display("TIMEOUT");
         $finish;
     end
