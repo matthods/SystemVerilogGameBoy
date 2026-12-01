@@ -11,7 +11,9 @@
 // pulse only on those cycles. Read data is captured the cycle after `rd`, so it
 // stays available however long it is until the next `ce`.
 //
-// TO-DO: DI/EI and interrupt handling. DI/EI currently act like NOP.
+// INTERRUPTS: checked between instructions. If IME is set and a request is
+// pending, the CPU clears IME, acknowledges the highest-priority request, pushes
+// PC and jumps to that interrupt's handler. EI takes effect one instruction late.
 //
 // Connecting to bus_decoder:
 //   master_addr = addr,  master_valid = rd | wr,  master_wr = wr,
@@ -71,6 +73,8 @@ module cpu (
     logic       cb_prefix;      // the current opcode followed 0xCB
     logic       ime;            // interrupt master enable (DI / EI / RETI)
     logic       ime_set;        // RETI
+    logic       ei_pending;     // EI was executed, IME not set yet
+    logic       in_irq;         // the push in progress is an interrupt dispatch
 
     // Temporary storage between bus cycles
     logic [7:0]  tmp, tmp_next;     // operand byte or read-modify-write result
@@ -199,6 +203,25 @@ module cpu (
     assign jr_target = pc + 16'd1 + {{8{din[7]}}, din};
 
     // ================================================================
+    // Interrupts
+    // ================================================================
+    logic        take_irq;      // start a handler instead of fetching
+    logic [4:0]  irq_sel;       // one-hot: highest-priority pending request
+    logic [15:0] irq_vector;    // its handler address
+
+    // Never between 0xCB and the byte that follows it
+    assign take_irq = (state == S_FETCH) && ime && !cb_prefix
+                      && (irq_pending != 5'b00000);
+
+    always_comb begin           // lowest bit has the highest priority
+        if      (irq_pending[0]) begin irq_sel = 5'b00001; irq_vector = 16'h0040; end  // VBlank
+        else if (irq_pending[1]) begin irq_sel = 5'b00010; irq_vector = 16'h0048; end  // LCD STAT
+        else if (irq_pending[2]) begin irq_sel = 5'b00100; irq_vector = 16'h0050; end  // Timer
+        else if (irq_pending[3]) begin irq_sel = 5'b01000; irq_vector = 16'h0058; end  // Serial
+        else                     begin irq_sel = 5'b10000; irq_vector = 16'h0060; end  // Joypad
+    end
+
+    // ================================================================
     // Register read selects
     // ================================================================
     assign rsel8  = src_r8;
@@ -275,8 +298,15 @@ module cpu (
         case (state)
             // ------------------------------------------------------------
             S_FETCH: begin
-                rd_req     = 1'b1;          // addr is already PC
-                next_state = S_DECODE;
+                if (take_irq) begin         // PC is the return address
+                    irq_ack    = irq_sel & {5{ce}};
+                    ea_next    = irq_vector;
+                    ea_we      = 1'b1;
+                    next_state = S_PUSH_HI;
+                end else begin
+                    rd_req     = 1'b1;      // addr is already PC
+                    next_state = S_DECODE;
+                end
             end
 
             // ------------------------------------------------------------
@@ -377,7 +407,7 @@ module cpu (
                         end
                     end
 
-                    // TODO: DI/EI
+                    // DI and EI only change IME, in the sequential block below
                     default: ;
                 endcase
             end
@@ -546,11 +576,13 @@ module cpu (
             end
 
             // ------------------------------------------------------------
-            // Stack push (grows downward): PUSH writes a register pair,
-            // CALL and RST write the return address (PC) and then jump to ea.
+            // Stack push (grows downward): PUSH writes a register pair.
+            // CALL, RST and interrupts write the return address (PC), then jump
+            // to ea. During an interrupt, instr still holds the previous
+            // instruction, so in_irq has to be checked first.
             S_PUSH_HI: begin
                 addr       = sp - 16'd1;
-                wdata      = (instr == I_PUSH) ? rdata16[15:8] : pc[15:8];
+                wdata      = (!in_irq && instr == I_PUSH) ? rdata16[15:8] : pc[15:8];
                 wr_req     = 1'b1;
                 wsel16     = RP_SP;
                 wdata16    = sp - 16'd1;
@@ -560,12 +592,12 @@ module cpu (
 
             S_PUSH_LO: begin
                 addr       = sp - 16'd1;
-                wdata      = (instr == I_PUSH) ? rdata16[7:0] : pc[7:0];
+                wdata      = (!in_irq && instr == I_PUSH) ? rdata16[7:0] : pc[7:0];
                 wr_req     = 1'b1;
                 wsel16     = RP_SP;
                 wdata16    = sp - 16'd1;
                 we16       = 1'b1;
-                if (instr != I_PUSH) begin
+                if (in_irq || instr != I_PUSH) begin
                     pc_next = ea;
                     pc_we   = 1'b1;
                 end
@@ -611,8 +643,9 @@ module cpu (
             end
 
             // ------------------------------------------------------------
+            // Any pending request wakes the CPU. If IME is set, S_FETCH then
+            // runs the handler; otherwise execution just continues.
             S_HALT: begin
-                // TODO: if ime is set, run the interrupt handler here
                 if (irq_pending != 5'b00000) next_state = S_FETCH;
             end
 
@@ -629,6 +662,8 @@ module cpu (
             ir        <= 8'h00;
             cb_prefix <= 1'b0;
             ime       <= 1'b0;
+            ei_pending <= 1'b0;
+            in_irq    <= 1'b0;
             tmp       <= 8'h00;
             ea        <= 16'h0000;
         end else if (ce) begin
@@ -642,7 +677,27 @@ module cpu (
             if (state == S_DECODE && instr == I_PREFIX_CB) cb_prefix <= 1'b1;
             else if (next_state == S_FETCH)                cb_prefix <= 1'b0;
 
-            // TODO: update ime (DI/EI). Do not take an interrupt while cb_prefix is set.
+            // EI sets IME as the NEXT instruction is decoded, so that instruction
+            // still runs first. These are ordered so that DI wins over a waiting EI.
+            if (state == S_DECODE) begin
+                if (ei_pending) begin
+                    ime        <= 1'b1;
+                    ei_pending <= 1'b0;
+                end
+                if (instr == I_EI) ei_pending <= 1'b1;
+                if (instr == I_DI) begin
+                    ime        <= 1'b0;
+                    ei_pending <= 1'b0;
+                end
+            end
+
+            if (take_irq) begin
+                ime        <= 1'b0;
+                ei_pending <= 1'b0;
+                in_irq     <= 1'b1;
+            end else if (state == S_PUSH_LO) begin
+                in_irq     <= 1'b0;
+            end
         end
     end
 
