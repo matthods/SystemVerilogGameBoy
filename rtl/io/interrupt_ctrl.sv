@@ -12,7 +12,7 @@ module interrupt_ctrl (
     input logic         if_sel,
     input logic         ie_sel,
     input logic         we,
-    input logic [7:0]   wdata,
+    input logic  [7:0]  wdata,
     output logic [7:0]  rdata,
 
     // ---- Interrupt Sources ----
@@ -23,7 +23,7 @@ module interrupt_ctrl (
     input logic joypad_irq,             // Bit 4 from joypad
 
     // ---- CPU ----
-    input logic [4:0] irq_ack,
+    input logic  [4:0] irq_ack,
     output logic [4:0] irq_pending
 );
 
