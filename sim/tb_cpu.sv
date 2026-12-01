@@ -1,5 +1,5 @@
 // tb_cpu.sv
-// Self-checking testbench for rtl/cpu/cpu.sv (loads, arithmetic, jumps, stack and CB).
+// Self-checking testbench for rtl/cpu/cpu.sv (loads, arithmetic, jumps, stack, CB and interrupts).
 //
 // Each test loads a short program at 0x0100 into a fake 64 KB memory, runs the
 // CPU until HALT, then checks registers and memory. The whole suite runs twice:
@@ -44,12 +44,30 @@ module tb_cpu;
         if (wr) mem[addr] <= wdata;
     end
 
+    // ---------------- Fake interrupt controller ----------------
+    // Tests set bits in irq_pending; an acknowledge clears them.
+    int acks     = 0;
+    int bad_acks = 0;
+
+    always @(posedge clk) begin
+        if (irq_ack != 5'b0) begin
+            // one bit, only for a pending request, and only while ce is high
+            if (!ce || !$onehot(irq_ack) || (irq_ack & ~irq_pending) != 5'b0) begin
+                bad_acks++;
+                $display("FAIL [ce/%0d] bad irq_ack=%05b pending=%05b ce=%b",
+                         ce_period, irq_ack, irq_pending, ce);
+            end
+            acks++;
+            irq_pending <= irq_pending & ~irq_ack;
+        end
+    end
+
     // ---------------- Checking helpers ----------------
     int    tests  = 0;
     int    errors = 0;
     string test_name;
 
-    logic [7:0] low_mem [0:63] = '{default: 8'h00};   // RST handlers at 0x0000-0x003F
+    logic [7:0] low_mem [0:127] = '{default: 8'h00};  // RST and interrupt handlers
 
     task automatic expect_val(input string what, input logic [15:0] got, input logic [15:0] exp);
         tests++;
@@ -439,6 +457,135 @@ module tb_cpu;
         expect_val("A", {8'h00, dut.u_regfile.a}, 16'h0077);
     endtask
 
+    // Checks the return address that a dispatch pushed below the given SP
+    task automatic expect_ret(input logic [15:0] sp_before, input logic [15:0] ret);
+        expect_mem(sp_before - 16'd1, ret[15:8]);
+        expect_mem(sp_before - 16'd2, ret[7:0]);
+    endtask
+
+    task automatic test_interrupts();
+        // Handler n appends n (1-5) to a log at HL: LD A,n ; LD (HL+),A ; RETI
+        for (int n = 0; n < 5; n++) begin
+            low_mem[64 + n*8]     = 8'h3E;
+            low_mem[64 + n*8 + 1] = n + 1;
+            low_mem[64 + n*8 + 2] = 8'h22;
+            low_mem[64 + n*8 + 3] = 8'hD9;
+        end
+
+        // All five at once: served in priority order, each through its own vector
+        irq_pending = 5'b11111;
+        acks = 0;
+        run("irq priority", '{8'h31, 8'hF0, 8'hDF,  8'h21, 8'h00, 8'hC0,
+                              8'hFB, 8'h00,                         // EI ; NOP
+                              8'h76});
+        for (int n = 0; n < 5; n++) expect_mem(16'hC000 + n, n + 1);
+        expect_val("acks",    acks, 5);
+        expect_val("pending", {11'b0, irq_pending}, 16'h0000);
+        expect_val("SP",      dut.u_regfile.sp, 16'hDFF0);
+        expect_val("ime",     {15'b0, dut.ime}, 16'h0001);
+        expect_ret(16'hDFF0, 16'h0108);
+
+        // EI is delayed: exactly one more instruction runs before the handler
+        irq_pending = 5'b00001;
+        run("EI delay", '{8'h31, 8'hF0, 8'hDF,  8'h21, 8'h00, 8'hC0,  8'h06, 8'h00,
+                          8'hFB, 8'h04, 8'h04,                      // EI ; INC B ; INC B
+                          8'h76});
+        expect_ret(16'hDFF0, 16'h010A);                             // after the first INC B
+        expect_val("B", {8'h00, dut.u_regfile.b}, 16'h0002);
+
+        // DI right after EI: no interrupt at all
+        irq_pending = 5'b00001;
+        acks = 0;
+        run("EI then DI", '{8'h31, 8'hF0, 8'hDF,  8'hFB, 8'hF3, 8'h00, 8'h76});
+        expect_val("acks", acks, 0);
+        expect_val("ime",  {15'b0, dut.ime}, 16'h0000);
+        expect_val("SP",   dut.u_regfile.sp, 16'hDFF0);
+        irq_pending = 5'b0;
+
+        // Right after a PUSH: the dispatch must push PC, not the register pair again
+        irq_pending = 5'b00001;
+        run("irq after PUSH", '{8'h31, 8'hF0, 8'hDF,  8'h21, 8'h00, 8'hC0,
+                                8'h01, 8'h34, 8'h12,                // LD BC,1234
+                                8'hFB, 8'hC5,                       // EI ; PUSH BC
+                                8'h76});
+        expect_mem(16'hDFEF, 8'h12);
+        expect_mem(16'hDFEE, 8'h34);
+        expect_ret(16'hDFEE, 16'h010B);
+        expect_val("SP", dut.u_regfile.sp, 16'hDFEE);
+        expect_mem(16'hC000, 8'h01);
+
+        // Never between 0xCB and its second byte
+        irq_pending = 5'b00001;
+        run("irq after CB", '{8'h31, 8'hF0, 8'hDF,  8'h21, 8'h00, 8'hC0,  8'h06, 8'h81,
+                              8'hFB, 8'hCB, 8'h00,                  // EI ; RLC B
+                              8'h76});
+        expect_ret(16'hDFF0, 16'h010B);
+        expect_val("B", {8'h00, dut.u_regfile.b}, 16'h0003);
+
+        // HALT with IME set: sleep, run the handler, continue after the HALT
+        run("irq from HALT", '{8'h31, 8'hF0, 8'hDF,  8'h21, 8'h00, 8'hC0,  8'hFB, 8'h76});
+        mem[16'h0108] = 8'h06;      // LD B,77
+        mem[16'h0109] = 8'h77;
+        mem[16'h010A] = 8'h76;
+        repeat (20) @(negedge clk);
+        expect_val("stays halted", {15'b0, halted}, 16'h0001);
+        irq_pending = 5'b00100;
+        while (halted)  @(negedge clk);
+        while (!halted) @(negedge clk);
+        expect_mem(16'hC000, 8'h03);
+        expect_ret(16'hDFF0, 16'h0108);
+        expect_val("B",  {8'h00, dut.u_regfile.b}, 16'h0077);
+        expect_val("SP", dut.u_regfile.sp, 16'hDFF0);
+
+        // A request arriving at any moment must not disturb the program. The timer
+        // handler counts at C100 and restores everything it uses:
+        // PUSH AF ; PUSH HL ; LD HL,C100 ; INC (HL) ; POP HL ; POP AF ; RETI
+        low_mem = '{default: 8'h00};
+        low_mem[80] = 8'hF5;  low_mem[81] = 8'hE5;  low_mem[82] = 8'h21;
+        low_mem[83] = 8'h00;  low_mem[84] = 8'hC1;  low_mem[85] = 8'h34;
+        low_mem[86] = 8'hE1;  low_mem[87] = 8'hF1;  low_mem[88] = 8'hD9;
+
+        for (int delay = 0; delay < 100; delay++) begin
+            acks = 0;
+            fork
+                run($sformatf("irq at %0d", delay), '{
+                    8'h31, 8'hF0, 8'hDF,        // 100  LD SP,DFF0
+                    8'hFB,                      // 103  EI
+                    8'h18, 8'h02,               // 104  JR 0108
+                    8'h14, 8'hC9,               // 106  INC D ; RET
+                    8'h01, 8'h34, 8'h12,        // 108  LD BC,1234
+                    8'h11, 8'h00, 8'h00,        //      LD DE,0000
+                    8'h21, 8'h00, 8'hC0,        //      LD HL,C000
+                    8'h36, 8'h81,               //      LD (HL),81
+                    8'hCB, 8'h06,               //      RLC (HL)        -> 03
+                    8'h34,                      //      INC (HL)        -> 04
+                    8'hC5, 8'hD1,               //      PUSH BC ; POP DE
+                    8'hCD, 8'h06, 8'h01,        //      CALL 0106       D -> 13
+                    8'hCB, 8'h31,               //      SWAP C          -> 43
+                    8'h3E, 8'h0F, 8'hC6, 8'h01, //      LD A,0F ; ADD A,01
+                    8'h76});
+                begin
+                    @(negedge rst);
+                    repeat (delay * ce_period) @(negedge clk);
+                    irq_pending = 5'b00100;
+                end
+            join
+            // A late request arrives at the final HALT; give the handler time
+            repeat (80 * ce_period) @(negedge clk);
+
+            expect_regs(16'h1243, 16'h1334, 16'hC000);
+            expect_val("A",    {8'h00, dut.u_regfile.a},   16'h0010);
+            expect_val("F",    {12'h000, dut.u_regfile.f}, 16'h0002);
+            expect_val("SP",   dut.u_regfile.sp, 16'hDFF0);
+            expect_mem(16'hC000, 8'h04);
+            expect_mem(16'hC100, 8'h01);
+            expect_val("acks", acks, 1);
+        end
+
+        low_mem = '{default: 8'h00};
+        irq_pending = 5'b0;
+    endtask
+
     initial begin
         static int periods [2] = '{1, 4};
 
@@ -453,8 +600,10 @@ module tb_cpu;
             test_conditions();
             test_stack();
             test_cb();
+            test_interrupts();
         end
 
+        errors += bad_acks;
         $display("tb_cpu: %0d tests, %0d errors", tests, errors);
         if (errors == 0) $display("tb_cpu: PASSED");
         else             $display("tb_cpu: FAILED");
