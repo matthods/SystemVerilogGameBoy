@@ -1,9 +1,11 @@
 // gb_top.sv
 // Top level: connects the CPU, the memory system, and the VGA output.
 //
-//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_temp
+//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_router --> PPU registers
+//                                                                          \-> io_temp (other I/O, IF, IE)
 //
-// STATUS: PPU not built yet, so the VGA output still shows the test pattern
+// STATUS: the PPU has its timing, registers, and interrupts (no drawing yet), so the
+// VGA output still shows the test pattern
 // (SW[1:0] chooses it). The 16 LEDs show the CPU's program counter.
 //
 // One 100 MHz clock drives everything. Slower rates come from clock
@@ -12,7 +14,7 @@
 //            per real Game Boy machine cycle (1.049 MHz), so this runs it
 //            at about real speed (0.7% slow).
 //   dot_ce : every 24 clocks = 4.167 MHz, the Game Boy "dot" clock the PPU
-//            and timer will use (real: 4.194 MHz). Unused until they exist.
+//            and timer use (real: 4.194 MHz). The PPU uses it now.
 
 module gb_top #(
     parameter string ROM_INIT_FILE = "test_program.mem"
@@ -53,7 +55,7 @@ module gb_top #(
         ce_cnt <= (ce_cnt == 6'd47) ? 6'd0 : ce_cnt + 6'd1;
 
     assign cpu_ce = (ce_cnt == 6'd47);
-    assign dot_ce = (ce_cnt == 6'd23) || (ce_cnt == 6'd47);   // not used yet
+    assign dot_ce = (ce_cnt == 6'd23) || (ce_cnt == 6'd47);
 
     // ---------------------------------------------------------------
     // CPU
@@ -112,19 +114,73 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
-    // I/O registers and interrupts (TEMPORARY: replace with the real blocks)
+    // I/O router: FF40-FF4B goes to the PPU, the rest to the I/O block
+    // ---------------------------------------------------------------
+    logic [3:0] ppu_reg_addr;
+    logic       ppu_reg_we;
+    logic [7:0] ppu_reg_rdata;
+    logic [6:0] misc_addr;
+    logic       misc_we;
+    logic [7:0] misc_rdata;
+
+    io_router u_router (
+        .clk        (CLK100MHZ),
+        .io_addr    (io_addr),
+        .io_we      (io_we),
+        .io_rdata   (io_rdata),
+        .ppu_addr   (ppu_reg_addr),
+        .ppu_we     (ppu_reg_we),
+        .ppu_rdata  (ppu_reg_rdata),
+        .misc_addr  (misc_addr),
+        .misc_we    (misc_we),
+        .misc_rdata (misc_rdata)
+    );
+
+    // ---------------------------------------------------------------
+    // PPU (timing, registers, interrupts; drawing comes next)
+    // ---------------------------------------------------------------
+    logic       vblank_irq, stat_irq;
+    logic [7:0] ppu_ly, ppu_lcdc, ppu_scy, ppu_scx, ppu_bgp, ppu_obp0, ppu_obp1, ppu_wy, ppu_wx;
+    logic [8:0] ppu_dot;
+    logic [1:0] ppu_mode;
+
+    ppu u_ppu (
+        .clk        (CLK100MHZ),
+        .rst        (rst),
+        .dot_ce     (dot_ce),
+        .reg_addr   (ppu_reg_addr),
+        .reg_we     (ppu_reg_we),
+        .reg_wdata  (io_wdata),
+        .reg_rdata  (ppu_reg_rdata),
+        .vblank_irq (vblank_irq),
+        .stat_irq   (stat_irq),
+        .ly         (ppu_ly),
+        .dot_x      (ppu_dot),
+        .mode       (ppu_mode),
+        .lcdc       (ppu_lcdc),
+        .scy        (ppu_scy),
+        .scx        (ppu_scx),
+        .bgp        (ppu_bgp),
+        .obp0       (ppu_obp0),
+        .obp1       (ppu_obp1),
+        .wy         (ppu_wy),
+        .wx         (ppu_wx)
+    );
+
+    // ---------------------------------------------------------------
+    // Other I/O registers and interrupts (TEMPORARY: replace with the real blocks)
     // ---------------------------------------------------------------
     io_temp u_io (
         .clk         (CLK100MHZ),
         .rst         (rst),
-        .io_addr     (io_addr),
-        .io_we       (io_we),
+        .io_addr     (misc_addr),
+        .io_we       (misc_we),
         .io_wdata    (io_wdata),
-        .io_rdata    (io_rdata),
+        .io_rdata    (misc_rdata),
         .ie_we       (ie_we),
         .ie_wdata    (ie_wdata),
         .ie_rdata    (ie_rdata),
-        .irq_req     (5'b00000),          // VBlank, STAT, timer, serial, joypad: none yet
+        .irq_req     ({3'b000, stat_irq, vblank_irq}),   // bit 0 VBlank, bit 1 STAT
         .irq_pending (irq_pending),
         .irq_ack     (irq_ack)
     );
