@@ -2,7 +2,7 @@
 // Top level: connects the CPU, the memory system, and the VGA output.
 //
 //   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_router --> PPU registers
-//                                                                          \-> io_temp (other I/O, IF, IE)
+//                                                                          \-> io_misc (timer, serial, IF, IE)
 //
 // STATUS: the PPU has its timing, registers, and interrupts (no drawing yet), so the
 // VGA output still shows the test pattern
@@ -14,10 +14,14 @@
 //            per real Game Boy machine cycle (1.049 MHz), so this runs it
 //            at about real speed (0.7% slow).
 //   dot_ce : every 24 clocks = 4.167 MHz, the Game Boy "dot" clock the PPU
-//            and timer use (real: 4.194 MHz). The PPU uses it now.
+//            and timer use (real: 4.194 MHz). io_misc divides it by 4 for
+//            the timer and serial port's machine cycle.
 
 module gb_top #(
-    parameter string ROM_INIT_FILE = "test_program.mem"
+    parameter string ROM_INIT_FILE = "test_program.mem",
+    // Simulation speed-ups (leave the defaults for the board):
+    parameter int    CE_DIV        = 48,     // clocks per cpu_ce; must be even
+    parameter int    SERIAL_TICKS  = 4096    // machine cycles per serial byte
 )(
     input  logic        CLK100MHZ,
     input  logic        CPU_RESETN,    // red button, active low
@@ -48,14 +52,16 @@ module gb_top #(
     // ---------------------------------------------------------------
     // Clock enables
     // ---------------------------------------------------------------
-    logic [5:0] ce_cnt = 6'd0;           // counts 0 .. 47
+    // With CE_DIV = 48: counts 0 .. 47, cpu_ce on 47, dot_ce on 23 and 47.
+    // A smaller CE_DIV runs everything faster but keeps the same ratios.
+    logic [$clog2(CE_DIV)-1:0] ce_cnt = '0;
     logic       cpu_ce, dot_ce;
 
     always_ff @(posedge CLK100MHZ)
-        ce_cnt <= (ce_cnt == 6'd47) ? 6'd0 : ce_cnt + 6'd1;
+        ce_cnt <= (ce_cnt == CE_DIV - 1) ? '0 : ce_cnt + 1'b1;
 
-    assign cpu_ce = (ce_cnt == 6'd47);
-    assign dot_ce = (ce_cnt == 6'd23) || (ce_cnt == 6'd47);
+    assign cpu_ce = (ce_cnt == CE_DIV - 1);
+    assign dot_ce = (ce_cnt == CE_DIV / 2 - 1) || (ce_cnt == CE_DIV - 1);
 
     // ---------------------------------------------------------------
     // CPU
@@ -168,21 +174,31 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
-    // Other I/O registers and interrupts (TEMPORARY: replace with the real blocks)
+    // Other I/O registers and interrupts: joypad (placeholder), serial,
+    // timer, IF and IE
     // ---------------------------------------------------------------
-    io_temp u_io (
-        .clk         (CLK100MHZ),
-        .rst         (rst),
-        .io_addr     (misc_addr),
-        .io_we       (misc_we),
-        .io_wdata    (io_wdata),
-        .io_rdata    (misc_rdata),
-        .ie_we       (ie_we),
-        .ie_wdata    (ie_wdata),
-        .ie_rdata    (ie_rdata),
-        .irq_req     ({3'b000, stat_irq, vblank_irq}),   // bit 0 VBlank, bit 1 STAT
-        .irq_pending (irq_pending),
-        .irq_ack     (irq_ack)
+    logic       serial_tx_valid;        // bytes sent out of the serial port
+    logic [7:0] serial_tx_data;         // (testbenches print these)
+
+    io_misc #(
+        .SERIAL_TICKS (SERIAL_TICKS)
+    ) u_io (
+        .clk             (CLK100MHZ),
+        .rst             (rst),
+        .dot_ce          (dot_ce),
+        .io_addr         (misc_addr),
+        .io_we           (misc_we),
+        .io_wdata        (io_wdata),
+        .io_rdata        (misc_rdata),
+        .ie_we           (ie_we),
+        .ie_wdata        (ie_wdata),
+        .ie_rdata        (ie_rdata),
+        .vblank_irq      (vblank_irq),
+        .stat_irq        (stat_irq),
+        .irq_pending     (irq_pending),
+        .irq_ack         (irq_ack),
+        .serial_tx_valid (serial_tx_valid),
+        .serial_tx_data  (serial_tx_data)
     );
 
     // ---------------------------------------------------------------

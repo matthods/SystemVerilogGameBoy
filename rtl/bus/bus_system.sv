@@ -20,6 +20,7 @@
 // Devices not built yet (cartridge RAM, OAM, the unusable area) read as 0xFF.
 
 module bus_system #(
+    // Path to the ROM initialization file on Matt's computer
     parameter string ROM_INIT_FILE = "D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/rom.mem"
 )(
     input  logic        clk,

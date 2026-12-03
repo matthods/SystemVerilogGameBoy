@@ -12,6 +12,8 @@ hs_err_pid*
 xsim.dir/
 *.wdb
 *.vcd
+sim/blargg_*.mem
+sim/blargg_summary.txt
 
 # ---- Generated programming files (copy the final .bit somewhere safe for the demo) ----
 *.bit
