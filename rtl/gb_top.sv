@@ -1,12 +1,15 @@
 // gb_top.sv
-// Top level: connects the CPU, the memory system, and the VGA output.
+// Top level: connects the CPU, the memory system, the PPU, and the VGA output.
 //
 //   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_temp (other I/O, IF, IE)
+//   PPU --> bg_fetch (draws the background) --> framebuffer --> scaler --> VGA
 //
-// STATUS: the PPU has its timing, registers, and interrupts (no drawing yet), so the
-// VGA output still shows the test pattern
-// (SW[1:0] chooses it). The 16 LEDs show the CPU's program counter.
+// SWITCHES
+//   SW[2] = 0 : VGA shows the test pattern chosen by SW[1:0]
+//   SW[2] = 1 : VGA shows the Game Boy screen (160x144, scaled 3x, centered)
+//   SW[3] = 1 : gray palette instead of Game Boy green
+// LEDs show the CPU's program counter. The red CPU RESET button restarts.
 //
 // One 100 MHz clock drives everything. Slower rates come from clock
 // ENABLES (one-cycle pulses), the same idea as the VGA pixel enable:
@@ -14,14 +17,15 @@
 //            per real Game Boy machine cycle (1.049 MHz), so this runs it
 //            at about real speed (0.7% slow).
 //   dot_ce : every 24 clocks = 4.167 MHz, the Game Boy "dot" clock the PPU
-//            and timer use (real: 4.194 MHz). The PPU uses it now.
+//            uses (real: 4.194 MHz).
 
 module gb_top #(
-    parameter string ROM_INIT_FILE = "test_program.mem"
+    parameter string ROM_INIT_FILE  = "demo_scroll.mem",   // program the CPU runs
+    parameter string VRAM_INIT_FILE = "demo_vram.mem"      // picture preloaded into video RAM
 )(
     input  logic        CLK100MHZ,
     input  logic        CPU_RESETN,    // red button, active low
-    input  logic [1:0]  SW,
+    input  logic [3:0]  SW,
     output logic [15:0] LED,
     output logic [3:0]  VGA_R,
     output logic [3:0]  VGA_G,
@@ -34,8 +38,8 @@ module gb_top #(
     // Reset and switch synchronizers (2 flip-flops in a row)
     // ---------------------------------------------------------------
     logic [1:0] rst_sync = 2'b11;
-    logic [1:0] sw_meta  = 2'b00;
-    logic [1:0] sw_sync  = 2'b00;
+    logic [3:0] sw_meta  = 4'b0000;
+    logic [3:0] sw_sync  = 4'b0000;
     logic       rst;
 
     always_ff @(posedge CLK100MHZ) begin
@@ -85,15 +89,18 @@ module gb_top #(
     // ---------------------------------------------------------------
     // Memory system
     // ---------------------------------------------------------------
-    logic [6:0] io_addr;
-    logic       io_we;
-    logic [7:0] io_wdata, io_rdata;
-    logic       ie_we;
-    logic [7:0] ie_wdata, ie_rdata;
-    logic       bus_error;
+    logic [6:0]  io_addr;
+    logic        io_we;
+    logic [7:0]  io_wdata, io_rdata;
+    logic        ie_we;
+    logic [7:0]  ie_wdata, ie_rdata;
+    logic        bus_error;
+    logic [12:0] bg_vram_addr;           // the renderer's read port into video RAM
+    logic [7:0]  bg_vram_rdata;
 
     bus_system #(
-        .ROM_INIT_FILE (ROM_INIT_FILE)
+        .ROM_INIT_FILE  (ROM_INIT_FILE),
+        .VRAM_INIT_FILE (VRAM_INIT_FILE)
     ) u_bus (
         .clk            (CLK100MHZ),
         .master_addr    (cpu_addr),
@@ -101,8 +108,8 @@ module gb_top #(
         .master_wr      (cpu_wr),
         .master_wdata   (cpu_wdata),
         .master_rdata   (cpu_rdata),
-        .ppu_vram_addr  (13'd0),          // PPU not built yet
-        .ppu_vram_rdata (),
+        .ppu_vram_addr  (bg_vram_addr),
+        .ppu_vram_rdata (bg_vram_rdata),
         .io_addr        (io_addr),
         .io_we          (io_we),
         .io_wdata       (io_wdata),
@@ -137,7 +144,7 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
-    // PPU (timing, registers, interrupts; drawing comes next)
+    // PPU (timing, registers, interrupts)
     // ---------------------------------------------------------------
     logic       vblank_irq, stat_irq;
     logic [7:0] ppu_ly, ppu_lcdc, ppu_scy, ppu_scx, ppu_bgp, ppu_obp0, ppu_obp1, ppu_wy, ppu_wx;
@@ -186,12 +193,46 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
+    // Background renderer and framebuffer
+    // ---------------------------------------------------------------
+    logic        fb_we;
+    logic [14:0] fb_waddr, fb_raddr;
+    logic [1:0]  fb_wdata, fb_rdata;
+    logic        bg_busy;
+
+    bg_fetch u_bg (
+        .clk        (CLK100MHZ),
+        .rst        (rst),
+        .mode       (ppu_mode),
+        .ly         (ppu_ly),
+        .lcdc       (ppu_lcdc),
+        .scy        (ppu_scy),
+        .scx        (ppu_scx),
+        .bgp        (ppu_bgp),
+        .vram_addr  (bg_vram_addr),
+        .vram_rdata (bg_vram_rdata),
+        .fb_we      (fb_we),
+        .fb_waddr   (fb_waddr),
+        .fb_wdata   (fb_wdata),
+        .busy       (bg_busy)
+    );
+
+    framebuffer u_fb (
+        .clk   (CLK100MHZ),
+        .we    (fb_we),
+        .waddr (fb_waddr),
+        .wdata (fb_wdata),
+        .raddr (fb_raddr),
+        .rdata (fb_rdata)
+    );
+
+    // ---------------------------------------------------------------
     // LEDs show the program counter
     // ---------------------------------------------------------------
     assign LED = cpu_pc;
 
     // ---------------------------------------------------------------
-    // VGA test pattern (replaced by the PPU's picture later)
+    // VGA: timing, then either the test pattern or the Game Boy screen
     // ---------------------------------------------------------------
     logic [1:0] pix_div = 2'd0;
     logic       pix_ce;
@@ -201,7 +242,9 @@ module gb_top #(
 
     logic [9:0] vx, vy;
     logic       v_active, v_hs, v_vs;
-    logic [3:0] pat_r, pat_g, pat_b;
+    logic [3:0] pat_r, pat_g, pat_b;            // test pattern colors
+    logic [3:0] gb_r,  gb_g,  gb_b;             // Game Boy screen colors
+    logic [3:0] out_r, out_g, out_b;
 
     vga_timing u_vga_timing (
         .clk    (CLK100MHZ),
@@ -217,17 +260,33 @@ module gb_top #(
     vga_test_pattern u_vga_pattern (
         .x   (vx),
         .y   (vy),
-        .sel (sw_sync),
+        .sel (sw_sync[1:0]),
         .r   (pat_r),
         .g   (pat_g),
         .b   (pat_b)
     );
 
+    scaler u_scaler (
+        .clk          (CLK100MHZ),
+        .x            (vx),
+        .y            (vy),
+        .palette_gray (sw_sync[3]),
+        .fb_raddr     (fb_raddr),
+        .fb_rdata     (fb_rdata),
+        .r            (gb_r),
+        .g            (gb_g),
+        .b            (gb_b)
+    );
+
+    assign out_r = sw_sync[2] ? gb_r : pat_r;
+    assign out_g = sw_sync[2] ? gb_g : pat_g;
+    assign out_b = sw_sync[2] ? gb_b : pat_b;
+
     always_ff @(posedge CLK100MHZ) begin
         if (pix_ce) begin
-            VGA_R  <= v_active ? pat_r : 4'h0;
-            VGA_G  <= v_active ? pat_g : 4'h0;
-            VGA_B  <= v_active ? pat_b : 4'h0;
+            VGA_R  <= v_active ? out_r : 4'h0;
+            VGA_G  <= v_active ? out_g : 4'h0;
+            VGA_B  <= v_active ? out_b : 4'h0;
             VGA_HS <= v_hs;
             VGA_VS <= v_vs;
         end
