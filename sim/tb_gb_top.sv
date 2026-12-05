@@ -19,12 +19,12 @@ module tb_gb_top;
     always #5 clk = ~clk;
 
     logic        resetn = 1'b0;
-    logic [1:0]  sw     = 2'b00;
+    logic [3:0]  sw     = 4'b0000;
     logic [15:0] led;
     logic [3:0]  vga_r, vga_g, vga_b;
     logic        vga_hs, vga_vs;
 
-    gb_top #(.ROM_INIT_FILE("D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/test_program.mem")) dut (
+    gb_top #(.ROM_INIT_FILE("D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/test_program.mem"), .VRAM_INIT_FILE("")) dut (
         .CLK100MHZ  (clk),
         .CPU_RESETN (resetn),
         .SW         (sw),

@@ -21,7 +21,7 @@ module tb_gb_top_frame;
     logic [3:0]  vga_r, vga_g, vga_b;
     logic        vga_hs, vga_vs;
 
-    gb_top #(.ROM_INIT_FILE("demo_scroll.mem"), .VRAM_INIT_FILE("demo_vram.mem")) dut (
+    gb_top #(.ROM_INIT_FILE("D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/demo_scroll.mem"), .VRAM_INIT_FILE("D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/demo_vram.mem")) dut (
         .CLK100MHZ  (clk),
         .CPU_RESETN (resetn),
         .SW         (sw),

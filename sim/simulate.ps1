@@ -15,7 +15,7 @@ $SnapshotName = "${SimulationName}_sim"
 
 Write-Host "`n=== Compiling SystemVerilog Files ===" -ForegroundColor Cyan
 
-& xvlog -sv @SourceFiles $Testbench
+& xvlog -sv $SourceFiles $Testbench
 
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed!"
