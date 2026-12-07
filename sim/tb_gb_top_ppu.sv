@@ -21,18 +21,18 @@ module tb_gb_top_ppu;
     localparam string ROM_FILE = "D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/test_ppu.mem";
 
     // Prints a progress trace. Set to 0 once everything passes.
-    localparam bit DEBUG = 1'b0;
+    localparam bit DEBUG = 1'b1;
 
     logic        clk = 1'b0;
     always #5 clk = ~clk;
 
     logic        resetn = 1'b0;
-    logic [1:0]  sw     = 2'b00;
+    logic [3:0]  sw     = 4'b0000;
     logic [15:0] led;
     logic [3:0]  vga_r, vga_g, vga_b;
     logic        vga_hs, vga_vs;
 
-    gb_top #(.ROM_INIT_FILE(ROM_FILE)) dut (
+    gb_top #(.ROM_INIT_FILE(ROM_FILE), .VRAM_INIT_FILE("")) dut (
         .CLK100MHZ  (clk),
         .CPU_RESETN (resetn),
         .SW         (sw),

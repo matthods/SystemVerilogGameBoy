@@ -20,8 +20,8 @@
 // Devices not built yet (cartridge RAM, OAM, the unusable area) read as 0xFF.
 
 module bus_system #(
-    // Path to the ROM initialization file on Matt's computer
-    parameter string ROM_INIT_FILE = "D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/rom.mem"
+    parameter string ROM_INIT_FILE  = "rom.mem",
+    parameter string VRAM_INIT_FILE = ""          // optional picture to preload into video RAM
 )(
     input  logic        clk,
 
@@ -100,7 +100,9 @@ module bus_system #(
         .rdata (rom_rdata)
     );
 
-    vram vram_i (
+    vram #(
+        .INIT_FILE(VRAM_INIT_FILE)
+    ) vram_i (
         .clk     (clk),
         .we_a    (slave_we[SLAVE_VRAM]),
         .addr_a  (slave_offset[12:0]),
