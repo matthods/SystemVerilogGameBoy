@@ -1,6 +1,6 @@
 // ppu_render.sv
 // Draws the picture for each visible line into the framebuffer:
-//   1. bg_fetch draws the background (when the PPU enters drawing mode)
+//   1. bg_fetch draws the background and window (when the PPU enters drawing mode)
 //   2. sprite_engine then draws the sprites on top
 // It owns the framebuffer and shares the VRAM read port between the two.
 //
@@ -19,6 +19,8 @@ module ppu_render (
     input  logic [7:0]  bgp,
     input  logic [7:0]  obp0,
     input  logic [7:0]  obp1,
+    input  logic [7:0]  wy,
+    input  logic [7:0]  wx,
 
     // VRAM read port
     output logic [12:0] vram_addr,
@@ -54,6 +56,8 @@ module ppu_render (
         .scy        (scy),
         .scx        (scx),
         .bgp        (bgp),
+        .wy         (wy),
+        .wx         (wx),
         .vram_addr  (bg_vram_addr),
         .vram_rdata (vram_rdata),
         .fb_we      (bg_we),

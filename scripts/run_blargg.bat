@@ -25,6 +25,7 @@ set RTL=%RTL% ../rtl/bus/vram.sv ../rtl/bus/wram.sv ../rtl/bus/oam.sv ../rtl/bus
 set RTL=%RTL% ../rtl/io/io_router.sv ../rtl/io/interrupt_ctrl.sv ../rtl/io/timer.sv
 set RTL=%RTL% ../rtl/io/serial.sv ../rtl/io/joypad.sv ../rtl/io/ps2_rx.sv ../rtl/io/ps2_keyboard.sv
 set RTL=%RTL% ../rtl/io/io_misc.sv ../rtl/ppu/ppu.sv ../rtl/ppu/bg_fetch.sv
+set RTL=%RTL% ../rtl/ppu/sprite_engine.sv ../rtl/ppu/ppu_render.sv
 set RTL=%RTL% ../rtl/video/framebuffer.sv ../rtl/video/scaler.sv
 set RTL=%RTL% ../rtl/video/vga_timing.sv ../rtl/video/vga_test_pattern.sv ../rtl/gb_top.sv
 

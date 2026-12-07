@@ -3,7 +3,7 @@
 //
 //   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
-//   PPU --> bg_fetch (draws the background) --> framebuffer --> scaler --> VGA
+//   PPU --> ppu_render (bg_fetch, then sprite_engine) --> framebuffer --> scaler --> VGA
 //   oam_dma: FF46 copies the sprite list into OAM, sharing the bus with the CPU
 //
 // SWITCHES
@@ -118,8 +118,8 @@ module gb_top #(
     logic        ie_we;
     logic [7:0]  ie_wdata, ie_rdata;
     logic        bus_error;
-    logic [12:0] bg_vram_addr;           // the renderer's read port into video RAM
-    logic [7:0]  bg_vram_rdata;
+    logic [12:0] ren_vram_addr;          // the renderer's read port into video RAM
+    logic [7:0]  ren_vram_rdata;
 
     // The OAM DMA shares the bus with the CPU. It only reads on clocks where
     // the CPU is not using the bus (see oam_dma.sv), so the CPU never waits.
@@ -127,10 +127,7 @@ module gb_top #(
     logic [15:0] dma_bus_addr;
     logic        dma_oam_we;
     logic [7:0]  dma_oam_addr, dma_oam_wdata;
-    logic [7:0]  spr_oam_addr, spr_oam_rdata;   // the sprite engine's read port into OAM
-
-    // Not used until the sprite engine (ppu_render.sv) is connected
-    assign spr_oam_addr = 8'd0;
+    logic [7:0]  ren_oam_addr, ren_oam_rdata;   // the sprite engine's read port into OAM
 
     bus_system #(
         .ROM_INIT_FILE  (ROM_INIT_FILE),
@@ -142,10 +139,10 @@ module gb_top #(
         .master_wr      (cpu_wr),
         .master_wdata   (cpu_wdata),
         .master_rdata   (cpu_rdata),          // the DMA reads these wires too
-        .ppu_vram_addr  (bg_vram_addr),
-        .ppu_vram_rdata (bg_vram_rdata),
-        .ppu_oam_addr   (spr_oam_addr),
-        .ppu_oam_rdata  (spr_oam_rdata),
+        .ppu_vram_addr  (ren_vram_addr),
+        .ppu_vram_rdata (ren_vram_rdata),
+        .ppu_oam_addr   (ren_oam_addr),
+        .ppu_oam_rdata  (ren_oam_rdata),
         .dma_oam_we     (dma_oam_we),
         .dma_oam_addr   (dma_oam_addr),
         .dma_oam_wdata  (dma_oam_wdata),
@@ -286,14 +283,14 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
-    // Background renderer and framebuffer
+    // Renderer: background and window (bg_fetch), then sprites (sprite_engine) on
+    // each line, into the framebuffer that the scaler reads
     // ---------------------------------------------------------------
-    logic        fb_we;
-    logic [14:0] fb_waddr, fb_raddr;
-    logic [1:0]  fb_wdata, fb_rdata;
-    logic        bg_busy;
+    logic [14:0] fb_raddr;
+    logic [1:0]  fb_rdata;
+    logic        ren_busy;
 
-    bg_fetch u_bg (
+    ppu_render u_render (
         .clk        (CLK100MHZ),
         .rst        (rst),
         .mode       (ppu_mode),
@@ -302,21 +299,17 @@ module gb_top #(
         .scy        (ppu_scy),
         .scx        (ppu_scx),
         .bgp        (ppu_bgp),
-        .vram_addr  (bg_vram_addr),
-        .vram_rdata (bg_vram_rdata),
-        .fb_we      (fb_we),
-        .fb_waddr   (fb_waddr),
-        .fb_wdata   (fb_wdata),
-        .busy       (bg_busy)
-    );
-
-    framebuffer u_fb (
-        .clk   (CLK100MHZ),
-        .we    (fb_we),
-        .waddr (fb_waddr),
-        .wdata (fb_wdata),
-        .raddr (fb_raddr),
-        .rdata (fb_rdata)
+        .obp0       (ppu_obp0),
+        .obp1       (ppu_obp1),
+        .wy         (ppu_wy),
+        .wx         (ppu_wx),
+        .vram_addr  (ren_vram_addr),
+        .vram_rdata (ren_vram_rdata),
+        .oam_addr   (ren_oam_addr),
+        .oam_rdata  (ren_oam_rdata),
+        .fb_raddr   (fb_raddr),
+        .fb_rdata   (fb_rdata),
+        .busy       (ren_busy)
     );
 
     // ---------------------------------------------------------------
