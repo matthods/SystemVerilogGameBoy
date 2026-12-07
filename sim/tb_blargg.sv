@@ -40,7 +40,14 @@ module tb_blargg #(
     ) dut (
         .CLK100MHZ  (clk),
         .CPU_RESETN (resetn),
-        .SW         (2'b00),
+        .SW         (16'h0000),
+        .BTNU       (1'b0), // not pressed
+        .BTND       (1'b0),
+        .BTNL       (1'b0),
+        .BTNR       (1'b0),
+        .BTNC       (1'b0),
+        .PS2_CLK    (1'b1), // keyboard idle
+        .PS2_DATA   (1'b1),
         .LED        (led),
         .VGA_R      (vga_r),
         .VGA_G      (vga_g),

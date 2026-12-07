@@ -2,7 +2,7 @@
 // Top level: connects the CPU, the memory system, the PPU, and the VGA output.
 //
 //   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_router --> PPU registers
-//                                                                          \-> io_temp (other I/O, IF, IE)
+//                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
 //   PPU --> bg_fetch (draws the background) --> framebuffer --> scaler --> VGA
 //
 // SWITCHES
@@ -10,6 +10,16 @@
 //   SW[2] = 1 : VGA shows the Game Boy screen (160x144, scaled 3x, centered)
 //   SW[3] = 1 : gray palette instead of Game Boy green
 // LEDs show the CPU's program counter. The red CPU RESET button restarts.
+//
+// GAME BOY BUTTONS (the board and a keyboard both work, at the same time)
+//   Game Boy   board          USB keyboard (USB HOST port)
+//   D-pad      BTNU/D/L/R     arrow keys
+//   A          BTNC           X
+//   B          SW[13]         Z
+//   Select     SW[14]         Space
+//   Start      SW[15]         Enter
+// B, Select and Start are switches because the board has only 5 push
+// buttons: flip them on and back off for a press.
 //
 // One 100 MHz clock drives everything. Slower rates come from clock
 // ENABLES (one-cycle pulses), the same idea as the VGA pixel enable:
@@ -28,7 +38,14 @@ module gb_top #(
 )(
     input  logic        CLK100MHZ,
     input  logic        CPU_RESETN,    // red button, active low
-    input  logic [3:0]  SW,
+    input  logic [15:0] SW,            // [3:0] display options, [15:13] Start/Select/B
+    input  logic        BTNU,          // D-pad
+    input  logic        BTND,
+    input  logic        BTNL,
+    input  logic        BTNR,
+    input  logic        BTNC,          // A
+    input  logic        PS2_CLK,       // USB keyboard, passed on as PS/2 by the board
+    input  logic        PS2_DATA,
     output logic [15:0] LED,
     output logic [3:0]  VGA_R,
     output logic [3:0]  VGA_G,
@@ -47,7 +64,7 @@ module gb_top #(
 
     always_ff @(posedge CLK100MHZ) begin
         rst_sync <= {rst_sync[0], ~CPU_RESETN};
-        sw_meta  <= SW;
+        sw_meta  <= SW[3:0];
         sw_sync  <= sw_meta;
     end
     assign rst = rst_sync[1];
@@ -180,7 +197,26 @@ module gb_top #(
     );
 
     // ---------------------------------------------------------------
-    // Other I/O registers and interrupts: joypad (placeholder), serial,
+    // Game Boy buttons: board buttons/switches OR the keyboard
+    // (1 = pressed: {Start, Select, B, A, Down, Up, Left, Right})
+    // joypad.sv synchronizes the board inputs.
+    // ---------------------------------------------------------------
+    logic [7:0] board_buttons, kbd_buttons, gb_buttons;
+
+    assign board_buttons = {SW[15], SW[14], SW[13], BTNC, BTND, BTNU, BTNL, BTNR};
+
+    ps2_keyboard u_kbd (
+        .clk      (CLK100MHZ),
+        .rst      (rst),
+        .ps2_clk  (PS2_CLK),
+        .ps2_data (PS2_DATA),
+        .buttons  (kbd_buttons)
+    );
+
+    assign gb_buttons = board_buttons | kbd_buttons;
+
+    // ---------------------------------------------------------------
+    // Other I/O registers and interrupts: joypad, serial,
     // timer, IF and IE
     // ---------------------------------------------------------------
     logic       serial_tx_valid;        // bytes sent out of the serial port
@@ -203,6 +239,7 @@ module gb_top #(
         .stat_irq        (stat_irq),
         .irq_pending     (irq_pending),
         .irq_ack         (irq_ack),
+        .buttons         (gb_buttons),
         .serial_tx_valid (serial_tx_valid),
         .serial_tx_data  (serial_tx_data)
     );

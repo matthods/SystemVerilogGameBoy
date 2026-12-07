@@ -2,7 +2,7 @@
 // Every I/O register except the PPU's (io_router sends FF40-FF4B to the PPU),
 // plus the interrupt enable register at FFFF. Replaces io_temp.sv.
 //
-//   FF00        P1    joypad (no buttons yet: reads as nothing pressed)
+//   FF00        P1    joypad.sv
 //   FF01-FF02   SB SC serial.sv
 //   FF04-FF07   DIV TIMA TMA TAC   timer.sv
 //   FF0F        IF    interrupt_ctrl.sv
@@ -39,6 +39,9 @@ module io_misc #(
     output logic [4:0]  irq_pending,     // to the CPU
     input  logic [4:0]  irq_ack,         // from the CPU
 
+    // Board buttons, 1 = pressed: {Start, Select, B, A, Down, Up, Left, Right}
+    input  logic [7:0]  buttons,
+
     // Bytes sent out of the serial port (Blargg test results)
     output logic        serial_tx_valid,
     output logic [7:0]  serial_tx_data
@@ -69,15 +72,21 @@ module io_misc #(
     assign if_hit    = (io_addr == 7'h0F);
 
     // ---------------------------------------------------------------
-    // P1 / joypad (placeholder until joypad.sv): the game writes bits 5:4
-    // to choose a button group; no button is ever pressed
+    // Joypad
     // ---------------------------------------------------------------
-    logic [1:0] p1_select;
+    logic [7:0] p1_rdata;
+    logic       joypad_irq;
 
-    always_ff @(posedge clk) begin
-        if (rst)                  p1_select <= 2'b11;
-        else if (io_we && p1_hit) p1_select <= io_wdata[5:4];
-    end
+    joypad u_joypad (
+        .clk        (clk),
+        .rst        (rst),
+        .sel        (p1_hit),
+        .we         (io_we),
+        .wdata      (io_wdata),
+        .rdata      (p1_rdata),
+        .buttons    (buttons),
+        .joypad_irq (joypad_irq)
+    );
 
     // ---------------------------------------------------------------
     // Serial
@@ -134,7 +143,7 @@ module io_misc #(
         .stat_irq    (stat_irq),
         .timer_irq   (timer_irq),
         .serial_irq  (serial_irq),
-        .joypad_irq  (1'b0),             // Until joypad.sv is implemented
+        .joypad_irq  (joypad_irq),
         .irq_ack     (irq_ack),
         .irq_pending (irq_pending)
     );
@@ -144,16 +153,12 @@ module io_misc #(
     // with the address from the previous clock
     // ---------------------------------------------------------------
     logic [6:0] io_addr_q;
-    logic [1:0] p1_select_q;
 
-    always_ff @(posedge clk) begin
-        io_addr_q   <= io_addr;
-        p1_select_q <= p1_select;
-    end
+    always_ff @(posedge clk) io_addr_q <= io_addr;
 
     always_comb begin
         case (io_addr_q)
-            7'h00:                     io_rdata = {2'b11, p1_select_q, 4'hF};
+            7'h00:                     io_rdata = p1_rdata;
             7'h01, 7'h02:              io_rdata = serial_rdata;
             7'h04, 7'h05, 7'h06, 7'h07: io_rdata = timer_rdata;
             7'h0F:                     io_rdata = if_rdata;
