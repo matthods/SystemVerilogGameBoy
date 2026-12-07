@@ -14,6 +14,7 @@
 //   5. Back-to-back reads (one new address every clock)
 //   6. Missing devices read 0xFF
 //   7. I/O (FF00-FF7F) and IE (FFFF) signals leaving the module
+//   8. OAM: CPU reads and writes, the PPU's port, and the DMA's write port
 
 module tb_bus_system;
 
@@ -30,6 +31,13 @@ module tb_bus_system;
     // PPU side
     logic [12:0] ppu_addr = 13'h0000;
     logic [7:0]  ppu_rdata;
+
+    // OAM: PPU read port and DMA write port
+    logic [7:0]  ppu_oam_addr  = 8'd0;
+    logic [7:0]  ppu_oam_rdata;
+    logic        dma_we        = 1'b0;
+    logic [7:0]  dma_addr      = 8'd0;
+    logic [7:0]  dma_wdata     = 8'h00;
 
     // I/O and IE blocks (stand-ins: they just return a fixed byte)
     logic [6:0]  io_addr;
@@ -51,6 +59,11 @@ module tb_bus_system;
         .master_rdata   (rdata),
         .ppu_vram_addr  (ppu_addr),
         .ppu_vram_rdata (ppu_rdata),
+        .ppu_oam_addr   (ppu_oam_addr),
+        .ppu_oam_rdata  (ppu_oam_rdata),
+        .dma_oam_we     (dma_we),
+        .dma_oam_addr   (dma_addr),
+        .dma_oam_wdata  (dma_wdata),
         .io_addr        (io_addr),
         .io_we          (io_we),
         .io_wdata       (io_wdata),
@@ -175,7 +188,6 @@ module tb_bus_system;
         // ---- Test 6: devices not built yet read as FF ----
         $display("TEST 6: missing devices read FF");
         expect_read(16'hA000, 8'hFF, "cartridge RAM");
-        expect_read(16'hFE00, 8'hFF, "OAM");
         expect_read(16'hFEA0, 8'hFF, "unusable area");
         cpu_write(16'hA000, 8'h12);                        // must not disturb anything
         expect_read(16'hC000, 8'hA1, "WRAM after write to cartridge RAM");
@@ -203,6 +215,39 @@ module tb_bus_system;
 
         expect_read(16'hFF00, 8'h5A, "I/O read returns io_rdata");
         expect_read(16'hFFFF, 8'hA5, "IE read returns ie_rdata");
+
+        // ---- Test 8: OAM ----
+        $display("TEST 8: OAM (CPU, PPU port, DMA port)");
+        expect_read(16'hFE00, 8'h00, "OAM starts as zeros");
+        for (int i = 0; i < 160; i++)
+            cpu_write(16'hFE00 + i[15:0], 8'(i * 3 + 1));
+        for (int i = 0; i < 160; i++)
+            expect_read(16'hFE00 + i[15:0], 8'(i * 3 + 1), "OAM CPU read");
+        expect_read(16'hC000, 8'h99, "WRAM after OAM writes (99 from test 7)");
+
+        // PPU port: data one clock after the address
+        for (int i = 0; i < 160; i += 37) begin
+            ppu_oam_addr = i[7:0];
+            @(posedge clk); #1;
+            if (ppu_oam_rdata !== 8'(i * 3 + 1))
+                fail($sformatf("OAM PPU port: byte %0d gave %02h", i, ppu_oam_rdata));
+        end
+
+        // DMA port writes OAM; the CPU reads it back
+        dma_we = 1'b1; dma_addr = 8'd5; dma_wdata = 8'hD5;
+        @(posedge clk); #1;
+        dma_we = 1'b0;
+        expect_read(16'hFE05, 8'hD5, "OAM byte written by DMA");
+
+        // CPU and DMA write in the same clock: the DMA wins
+        addr = 16'hFE06; wdata = 8'hC6; valid = 1'b1; wr = 1'b1;
+        dma_we = 1'b1; dma_addr = 8'd6; dma_wdata = 8'hD6;
+        @(posedge clk); #1;
+        valid = 1'b0; wr = 1'b0; dma_we = 1'b0;
+        expect_read(16'hFE06, 8'hD6, "OAM same-clock writes: DMA wins");
+
+        // The unusable area right after OAM still reads FF
+        expect_read(16'hFEA0, 8'hFF, "unusable area after OAM");
 
         // ---- Summary ----
         if (errors == 0) $display("PASS: all tests passed");

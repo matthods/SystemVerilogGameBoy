@@ -21,6 +21,7 @@ module io_misc #(
     input  logic        clk,
     input  logic        rst,             // active high
     input  logic        dot_ce,          // Game Boy dot clock enable (about 4.19 MHz)
+    output logic        tick,            // one pulse per machine cycle (for the OAM DMA)
 
     // From io_router (FF00-FF7F except the PPU registers)
     input  logic [6:0]  io_addr,         // 0 = FF00 ... 7F = FF7F
@@ -51,7 +52,6 @@ module io_misc #(
     // Machine cycle tick: every 4th dot_ce
     // ---------------------------------------------------------------
     logic [1:0] dot_cnt;
-    logic       tick;
 
     always_ff @(posedge clk) begin
         if (rst)         dot_cnt <= 2'd0;

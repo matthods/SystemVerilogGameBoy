@@ -1,9 +1,10 @@
 // gb_top.sv
 // Top level: connects the CPU, the memory system, the PPU, and the VGA output.
 //
-//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, HRAM)  <-->  io_router --> PPU registers
+//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
 //   PPU --> bg_fetch (draws the background) --> framebuffer --> scaler --> VGA
+//   oam_dma: FF46 copies the sprite list into OAM, sharing the bus with the CPU
 //
 // SWITCHES
 //   SW[2] = 0 : VGA shows the test pattern chosen by SW[1:0]
@@ -120,18 +121,34 @@ module gb_top #(
     logic [12:0] bg_vram_addr;           // the renderer's read port into video RAM
     logic [7:0]  bg_vram_rdata;
 
+    // The OAM DMA shares the bus with the CPU. It only reads on clocks where
+    // the CPU is not using the bus (see oam_dma.sv), so the CPU never waits.
+    logic        dma_bus_rd;
+    logic [15:0] dma_bus_addr;
+    logic        dma_oam_we;
+    logic [7:0]  dma_oam_addr, dma_oam_wdata;
+    logic [7:0]  spr_oam_addr, spr_oam_rdata;   // the sprite engine's read port into OAM
+
+    // Not used until the sprite engine (ppu_render.sv) is connected
+    assign spr_oam_addr = 8'd0;
+
     bus_system #(
         .ROM_INIT_FILE  (ROM_INIT_FILE),
         .VRAM_INIT_FILE (VRAM_INIT_FILE)
     ) u_bus (
         .clk            (CLK100MHZ),
-        .master_addr    (cpu_addr),
-        .master_valid   (cpu_rd | cpu_wr),
+        .master_addr    (dma_bus_rd ? dma_bus_addr : cpu_addr),
+        .master_valid   (cpu_rd | cpu_wr | dma_bus_rd),
         .master_wr      (cpu_wr),
         .master_wdata   (cpu_wdata),
-        .master_rdata   (cpu_rdata),
+        .master_rdata   (cpu_rdata),          // the DMA reads these wires too
         .ppu_vram_addr  (bg_vram_addr),
         .ppu_vram_rdata (bg_vram_rdata),
+        .ppu_oam_addr   (spr_oam_addr),
+        .ppu_oam_rdata  (spr_oam_rdata),
+        .dma_oam_we     (dma_oam_we),
+        .dma_oam_addr   (dma_oam_addr),
+        .dma_oam_wdata  (dma_oam_wdata),
         .io_addr        (io_addr),
         .io_we          (io_we),
         .io_wdata       (io_wdata),
@@ -219,6 +236,7 @@ module gb_top #(
     // Other I/O registers and interrupts: joypad, serial,
     // timer, IF and IE
     // ---------------------------------------------------------------
+    logic       mcycle_tick;            // one pulse per Game Boy machine cycle
     logic       serial_tx_valid;        // bytes sent out of the serial port
     logic [7:0] serial_tx_data;         // (testbenches print these)
 
@@ -228,6 +246,7 @@ module gb_top #(
         .clk             (CLK100MHZ),
         .rst             (rst),
         .dot_ce          (dot_ce),
+        .tick            (mcycle_tick),
         .io_addr         (misc_addr),
         .io_we           (misc_we),
         .io_wdata        (io_wdata),
@@ -242,6 +261,28 @@ module gb_top #(
         .buttons         (gb_buttons),
         .serial_tx_valid (serial_tx_valid),
         .serial_tx_data  (serial_tx_data)
+    );
+
+    // ---------------------------------------------------------------
+    // OAM DMA: a write to FF46 copies XX00-XX9F into OAM (the sprite list)
+    // ---------------------------------------------------------------
+    logic dma_active;
+
+    oam_dma u_dma (
+        .clk       (CLK100MHZ),
+        .rst       (rst),
+        .tick      (mcycle_tick),
+        .io_addr   (io_addr),
+        .io_we     (io_we),
+        .io_wdata  (io_wdata),
+        .bus_busy  (cpu_rd | cpu_wr),
+        .bus_rd    (dma_bus_rd),
+        .bus_addr  (dma_bus_addr),
+        .bus_rdata (cpu_rdata),
+        .oam_we    (dma_oam_we),
+        .oam_addr  (dma_oam_addr),
+        .oam_wdata (dma_oam_wdata),
+        .active    (dma_active)
     );
 
     // ---------------------------------------------------------------

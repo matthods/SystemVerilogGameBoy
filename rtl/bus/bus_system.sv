@@ -1,7 +1,7 @@
 // bus_system.sv
 // The whole memory side of the Game Boy in one module:
 //
-//     CPU  <-->  bus_decoder  <-->  cart_rom, vram, wram, hram
+//     CPU  <-->  bus_decoder  <-->  cart_rom, vram, wram, oam, hram
 //                     |
 //                     +--> I/O registers (FF00-FF7F) and IE (FFFF), owned by other blocks
 //
@@ -17,7 +17,10 @@
 //      address from the previous cycle. A combinational read of io_addr
 //      would return the WRONG data.
 //
-// Devices not built yet (cartridge RAM, OAM, the unusable area) read as 0xFF.
+// Devices not built yet (cartridge RAM, the unusable area) read as 0xFF.
+//
+// OAM has two extra ports: the OAM DMA writes the sprite list into it, and
+// the PPU's sprite engine reads it.
 
 module bus_system #(
     parameter string ROM_INIT_FILE  = "rom.mem",
@@ -35,6 +38,15 @@ module bus_system #(
     // ---- PPU side: read-only second port into video RAM ----
     input  logic [12:0] ppu_vram_addr,
     output logic [7:0]  ppu_vram_rdata,
+
+    // ---- PPU side: read-only second port into OAM (the sprite list) ----
+    input  logic [7:0]  ppu_oam_addr,   // 0 - 159
+    output logic [7:0]  ppu_oam_rdata,
+
+    // ---- OAM DMA: writes the sprite list into OAM ----
+    input  logic        dma_oam_we,
+    input  logic [7:0]  dma_oam_addr,   // 0 - 159
+    input  logic [7:0]  dma_oam_wdata,
 
     // ---- I/O registers, FF00-FF7F (joypad, timer, serial, PPU registers...) ----
     output logic [6:0]  io_addr,        // 0 = FF00, 0x40 = FF40, ...
@@ -90,7 +102,7 @@ module bus_system #(
     // ---------------------------------------------------------------
     // Memories
     // ---------------------------------------------------------------
-    logic [7:0] rom_rdata, vram_rdata, wram_rdata, hram_rdata;
+    logic [7:0] rom_rdata, vram_rdata, wram_rdata, oam_rdata, hram_rdata;
 
     cart_rom #(
         .INIT_FILE(ROM_INIT_FILE)
@@ -120,6 +132,19 @@ module bus_system #(
         .rdata (wram_rdata)
     );
 
+    oam oam_i (
+        .clk       (clk),
+        .cpu_we    (slave_we[SLAVE_OAM]),
+        .cpu_addr  (slave_offset[7:0]),
+        .cpu_wdata (master_wdata),
+        .cpu_rdata (oam_rdata),
+        .dma_we    (dma_oam_we),
+        .dma_addr  (dma_oam_addr),
+        .dma_wdata (dma_oam_wdata),
+        .ppu_addr  (ppu_oam_addr),
+        .ppu_rdata (ppu_oam_rdata)
+    );
+
     hram hram_i (
         .clk   (clk),
         .we    (slave_we[SLAVE_HRAM]),
@@ -145,7 +170,7 @@ module bus_system #(
     assign slave_rdata[SLAVE_VRAM]         = vram_rdata;
     assign slave_rdata[SLAVE_EXTERNAL_RAM] = 8'hFF;      // not built yet
     assign slave_rdata[SLAVE_WRAM]         = wram_rdata;
-    assign slave_rdata[SLAVE_OAM]          = 8'hFF;      // not built yet
+    assign slave_rdata[SLAVE_OAM]          = oam_rdata;
     assign slave_rdata[SLAVE_NOT_USABLE]   = 8'hFF;
     assign slave_rdata[SLAVE_IO]           = io_rdata;
     assign slave_rdata[SLAVE_HRAM]         = hram_rdata;
