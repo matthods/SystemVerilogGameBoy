@@ -1,7 +1,7 @@
 // gb_top.sv
 // Top level: connects the CPU, the memory system, the PPU, and the VGA output.
 //
-//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
+//   CPU  <-->  bus_system (decoder + ROM with MBC1/3/5 bank switching, cartridge RAM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
 //   apu (inside io_misc): FF10-FF3F, four sound channels --> audio_pwm --> AUD_PWM
 //   PPU --> ppu_render (bg_fetch, then sprite_engine) --> framebuffer --> scaler --> VGA
@@ -35,6 +35,18 @@
 module gb_top #(
     parameter string ROM_INIT_FILE  = "demo_scroll.mem",   // program the CPU runs
     parameter string VRAM_INIT_FILE = "demo_vram.mem",     // picture preloaded into video RAM
+    // The cartridge: these must match the game in ROM_INIT_FILE
+    //   game              ROM_INIT_FILE        ROM_BANKS  MBC_TYPE  RAM_BANKS
+    //   demo / Tetris     tetris.mem           2          0         0
+    //   Super Mario Land  SuperMarioLand.mem   4          1         0
+    // ROM_BANKS = the .gb file size / 16 KB.
+    // MBC_TYPE comes from the cartridge type byte at 0147 in the ROM header:
+    //   00 -> 0 (none)   01-03 -> 1 (MBC1)   0F-13 -> 3 (MBC3, with clock)   19-1E -> 5 (MBC5)
+    // RAM_BANKS comes from the RAM size byte at 0149: 00 -> 0, 02 -> 1, 03 -> 4,
+    //   04 -> 16, 05 -> 8 (banks of 8 KB). 01 is a 2 KB RAM: use 1.
+    parameter int    ROM_BANKS      = 2,
+    parameter int    MBC_TYPE       = 0,
+    parameter int    RAM_BANKS      = 0,
     // Simulation speed-ups (leave the defaults for the board):
     parameter int    CE_DIV         = 48,     // clocks per cpu_ce; must be even
     parameter int    SERIAL_TICKS   = 4096    // machine cycles per serial byte
@@ -80,7 +92,7 @@ module gb_top #(
     // With CE_DIV = 48: counts 0 .. 47, cpu_ce on 47, dot_ce on 23 and 47.
     // A smaller CE_DIV runs everything faster but keeps the same ratios.
     logic [$clog2(CE_DIV)-1:0] ce_cnt = '0;
-    logic       cpu_ce, dot_ce;
+    logic cpu_ce, dot_ce;
 
     always_ff @(posedge CLK100MHZ)
         ce_cnt <= (ce_cnt == CE_DIV - 1) ? '0 : ce_cnt + 1'b1;
@@ -135,9 +147,14 @@ module gb_top #(
 
     bus_system #(
         .ROM_INIT_FILE  (ROM_INIT_FILE),
-        .VRAM_INIT_FILE (VRAM_INIT_FILE)
+        .VRAM_INIT_FILE (VRAM_INIT_FILE),
+        .ROM_BANKS      (ROM_BANKS),
+        .MBC_TYPE       (MBC_TYPE),
+        .RAM_BANKS      (RAM_BANKS),
+        .CLK_HZ         (100_000_000)
     ) u_bus (
         .clk            (CLK100MHZ),
+        .rst            (rst),
         .master_addr    (dma_bus_rd ? dma_bus_addr : cpu_addr),
         .master_valid   (cpu_rd | cpu_wr | dma_bus_rd),
         .master_wr      (cpu_wr),

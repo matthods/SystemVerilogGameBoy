@@ -1,7 +1,7 @@
 // bus_system.sv
 // The whole memory side of the Game Boy in one module:
 //
-//     CPU  <-->  bus_decoder  <-->  cart_rom, vram, wram, oam, hram
+//     CPU  <-->  bus_decoder  <-->  cart_rom (+ cart_mapper), cart_ram, vram, wram, oam, hram
 //                     |
 //                     +--> I/O registers (FF00-FF7F) and IE (FFFF), owned by other blocks
 //
@@ -17,16 +17,25 @@
 //      address from the previous cycle. A combinational read of io_addr
 //      would return the WRONG data.
 //
-// Devices not built yet (cartridge RAM, the unusable area) read as 0xFF.
+// CARTRIDGE: cart_rom holds the game in 16 KB banks and cart_mapper.sv (MBC1,
+// MBC3 or MBC5) switches them: writes to 0000-7FFF go to the mapper. cart_ram
+// is the RAM on the cartridge; on MBC3 the clock registers also show up at
+// A000-BFFF. Set ROM_BANKS / MBC_TYPE / RAM_BANKS to match the game (see gb_top.sv).
+// The unusable area (FEA0-FEFF) reads as 0xFF.
 //
 // OAM has two extra ports: the OAM DMA writes the sprite list into it, and
 // the PPU's sprite engine reads it.
 
 module bus_system #(
     parameter string ROM_INIT_FILE  = "rom.mem",
-    parameter string VRAM_INIT_FILE = ""          // optional picture to preload into video RAM
+    parameter string VRAM_INIT_FILE = "",         // optional picture to preload into video RAM
+    parameter int    ROM_BANKS      = 2,          // 16 KB ROM banks (power of 2, 2 = 32 KB)
+    parameter int    MBC_TYPE       = 0,          // bank switching chip: 0 none, 1 MBC1, 3 MBC3, 5 MBC5
+    parameter int    RAM_BANKS      = 0,          // 8 KB cartridge RAM banks (0, 1, 2, 4, 8 or 16)
+    parameter int    CLK_HZ         = 100_000_000 // clk frequency, for the MBC3 clock
 )(
     input  logic        clk,
+    input  logic        rst,            // puts the bank switching back to power-on state
 
     // ---- CPU side ----
     input  logic [15:0] master_addr,
@@ -102,14 +111,54 @@ module bus_system #(
     // ---------------------------------------------------------------
     // Memories
     // ---------------------------------------------------------------
-    logic [7:0] rom_rdata, vram_rdata, wram_rdata, oam_rdata, hram_rdata;
+    logic [7:0] rom_rdata, vram_rdata, wram_rdata, oam_rdata, hram_rdata, cart_ram_rdata;
+
+    // The mapper sees writes to 0000-7FFF; the ROM ignores them
+    logic [8:0] rom_bank_lo, rom_bank_hi;
+    logic [3:0] ram_bank;
+    logic       ram_en;
+    logic       rtc_sel;
+    logic [7:0] rtc_rdata;
+
+    cart_mapper #(
+        .MBC_TYPE(MBC_TYPE),
+        .CLK_HZ  (CLK_HZ)
+    ) mapper (
+        .clk         (clk),
+        .rst         (rst),
+        .we          (slave_we[SLAVE_ROM]),
+        .reg_sel     (slave_offset[14:12]),
+        .wdata       (master_wdata),
+        .ram_we      (slave_we[SLAVE_EXTERNAL_RAM]),
+        .rom_bank_lo (rom_bank_lo),
+        .rom_bank_hi (rom_bank_hi),
+        .ram_bank    (ram_bank),
+        .ram_en      (ram_en),
+        .rtc_sel     (rtc_sel),
+        .rtc_rdata   (rtc_rdata)
+    );
 
     cart_rom #(
-        .INIT_FILE(ROM_INIT_FILE)
+        .INIT_FILE(ROM_INIT_FILE),
+        .ROM_BANKS(ROM_BANKS)
     ) rom (
+        .clk     (clk),
+        .addr    (slave_offset[14:0]),
+        .bank_lo (rom_bank_lo),
+        .bank_hi (rom_bank_hi),
+        .rdata   (rom_rdata)
+    );
+
+    cart_ram #(
+        .RAM_BANKS(RAM_BANKS)
+    ) cart_ram_i (
         .clk   (clk),
-        .addr  (slave_offset[14:0]),
-        .rdata (rom_rdata)
+        .we    (slave_we[SLAVE_EXTERNAL_RAM] && !rtc_sel),
+        .en    (ram_en),
+        .bank  (ram_bank),
+        .addr  (slave_offset[12:0]),
+        .wdata (master_wdata),
+        .rdata (cart_ram_rdata)
     );
 
     vram #(
@@ -168,7 +217,15 @@ module bus_system #(
     // ---------------------------------------------------------------
     assign slave_rdata[SLAVE_ROM]          = rom_rdata;
     assign slave_rdata[SLAVE_VRAM]         = vram_rdata;
-    assign slave_rdata[SLAVE_EXTERNAL_RAM] = 8'hFF;      // not built yet
+    // A000-BFFF: cartridge RAM, or an MBC3 clock register when one is selected
+    // (registered like the memories, so it matches the address from the previous clock)
+    logic       rtc_sel_q;
+    logic [7:0] rtc_rdata_q;
+    always_ff @(posedge clk) begin
+        rtc_sel_q   <= rtc_sel;
+        rtc_rdata_q <= rtc_rdata;
+    end
+    assign slave_rdata[SLAVE_EXTERNAL_RAM] = rtc_sel_q ? rtc_rdata_q : cart_ram_rdata;
     assign slave_rdata[SLAVE_WRAM]         = wram_rdata;
     assign slave_rdata[SLAVE_OAM]          = oam_rdata;
     assign slave_rdata[SLAVE_NOT_USABLE]   = 8'hFF;
