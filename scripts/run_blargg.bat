@@ -24,6 +24,7 @@ set RTL=%RTL% ../rtl/bus/bus_decoder.sv ../rtl/bus/bus_system.sv ../rtl/bus/cart
 set RTL=%RTL% ../rtl/bus/vram.sv ../rtl/bus/wram.sv ../rtl/bus/oam.sv ../rtl/bus/hram.sv ../rtl/io/oam_dma.sv
 set RTL=%RTL% ../rtl/io/io_router.sv ../rtl/io/interrupt_ctrl.sv ../rtl/io/timer.sv
 set RTL=%RTL% ../rtl/io/serial.sv ../rtl/io/joypad.sv ../rtl/io/ps2_rx.sv ../rtl/io/ps2_keyboard.sv
+set RTL=%RTL% ../rtl/audio/apu_square.sv ../rtl/audio/apu_wave.sv ../rtl/audio/apu_noise.sv ../rtl/audio/apu.sv ../rtl/audio/audio_pwm.sv
 set RTL=%RTL% ../rtl/io/io_misc.sv ../rtl/ppu/ppu.sv ../rtl/ppu/bg_fetch.sv
 set RTL=%RTL% ../rtl/ppu/sprite_engine.sv ../rtl/ppu/ppu_render.sv
 set RTL=%RTL% ../rtl/video/framebuffer.sv ../rtl/video/scaler.sv

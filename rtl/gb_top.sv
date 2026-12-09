@@ -3,6 +3,7 @@
 //
 //   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
+//   apu (inside io_misc): FF10-FF3F, four sound channels --> audio_pwm --> AUD_PWM
 //   PPU --> ppu_render (bg_fetch, then sprite_engine) --> framebuffer --> scaler --> VGA
 //   oam_dma: FF46 copies the sprite list into OAM, sharing the bus with the CPU
 //
@@ -10,6 +11,7 @@
 //   SW[2] = 0 : VGA shows the test pattern chosen by SW[1:0]
 //   SW[2] = 1 : VGA shows the Game Boy screen (160x144, scaled 3x, centered)
 //   SW[3] = 1 : gray palette instead of Game Boy green
+//   SW[5:4]   : sound volume  00 = quarter (default), 01 = half, 10 = full, 11 = off
 // LEDs show the CPU's program counter. The red CPU RESET button restarts.
 //
 // GAME BOY BUTTONS (the board and a keyboard both work, at the same time)
@@ -39,7 +41,7 @@ module gb_top #(
 )(
     input  logic        CLK100MHZ,
     input  logic        CPU_RESETN,    // red button, active low
-    input  logic [15:0] SW,            // [3:0] display options, [15:13] Start/Select/B
+    input  logic [15:0] SW,            // [3:0] display, [5:4] volume, [15:13] Start/Select/B
     input  logic        BTNU,          // D-pad
     input  logic        BTND,
     input  logic        BTNL,
@@ -52,20 +54,22 @@ module gb_top #(
     output logic [3:0]  VGA_G,
     output logic [3:0]  VGA_B,
     output logic        VGA_HS,
-    output logic        VGA_VS
+    output logic        VGA_VS,
+    output logic        AUD_PWM,       // sound: PWM into the board's filter and amplifier
+    output logic        AUD_SD         // amplifier on
 );
 
     // ---------------------------------------------------------------
     // Reset and switch synchronizers (2 flip-flops in a row)
     // ---------------------------------------------------------------
     logic [1:0] rst_sync = 2'b11;
-    logic [3:0] sw_meta  = 4'b0000;
-    logic [3:0] sw_sync  = 4'b0000;
+    logic [5:0] sw_meta  = 6'b000000;
+    logic [5:0] sw_sync  = 6'b000000;
     logic       rst;
 
     always_ff @(posedge CLK100MHZ) begin
         rst_sync <= {rst_sync[0], ~CPU_RESETN};
-        sw_meta  <= SW[3:0];
+        sw_meta  <= SW[5:0];
         sw_sync  <= sw_meta;
     end
     assign rst = rst_sync[1];
@@ -234,6 +238,7 @@ module gb_top #(
     // timer, IF and IE
     // ---------------------------------------------------------------
     logic       mcycle_tick;            // one pulse per Game Boy machine cycle
+    logic [8:0] audio_sample;           // mono sound level from the APU
     logic       serial_tx_valid;        // bytes sent out of the serial port
     logic [7:0] serial_tx_data;         // (testbenches print these)
 
@@ -257,8 +262,31 @@ module gb_top #(
         .irq_ack         (irq_ack),
         .buttons         (gb_buttons),
         .serial_tx_valid (serial_tx_valid),
-        .serial_tx_data  (serial_tx_data)
+        .serial_tx_data  (serial_tx_data),
+        .audio_sample    (audio_sample)
     );
+
+    // ---------------------------------------------------------------
+    // Sound output: the APU's level, scaled by SW[5:4], as a PWM pin
+    // ---------------------------------------------------------------
+    logic [8:0] audio_level;
+
+    always_comb begin
+        case (sw_sync[5:4])
+            2'd0:    audio_level = audio_sample >> 2;
+            2'd1:    audio_level = audio_sample >> 1;
+            2'd2:    audio_level = audio_sample;
+            default: audio_level = 9'd0;
+        endcase
+    end
+
+    audio_pwm u_audio_pwm (
+        .clk   (CLK100MHZ),
+        .level (audio_level),
+        .pwm   (AUD_PWM)
+    );
+
+    assign AUD_SD = 1'b1;
 
     // ---------------------------------------------------------------
     // OAM DMA: a write to FF46 copies XX00-XX9F into OAM (the sprite list)
