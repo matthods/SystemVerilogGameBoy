@@ -31,7 +31,7 @@
 //            uses (real: 4.194 MHz).
 
 module gb_top #(
-    parameter string ROM_INIT_FILE  = "demo_scroll.mem",   // program the CPU runs
+    parameter string ROM_INIT_FILE  = "tetris.mem",   // program the CPU runs
     parameter string VRAM_INIT_FILE = "demo_vram.mem",     // picture preloaded into video RAM
     // Simulation speed-ups (leave the defaults for the board):
     parameter int    CE_DIV         = 48,     // clocks per cpu_ce; must be even
