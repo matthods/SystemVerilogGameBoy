@@ -20,7 +20,11 @@
 // CARTRIDGE: cart_rom holds the game in 16 KB banks and cart_mapper.sv (MBC1,
 // MBC3 or MBC5) switches them: writes to 0000-7FFF go to the mapper. cart_ram
 // is the RAM on the cartridge; on MBC3 the clock registers also show up at
-// A000-BFFF. Set ROM_BANKS / MBC_TYPE / RAM_BANKS to match the game (see gb_top.sv).
+// A000-BFFF.
+// ROM_BANKS and RAM_BANKS are the SIZE OF THE MEMORIES; what kind of cartridge
+// the game in them is (chip, size, RAM) comes in on the cfg_* inputs, from
+// cart_config.sv, so a game can be swapped at run time. The ROM can be rewritten
+// through the load_* port (rom_loader.sv).
 // The unusable area (FEA0-FEFF) reads as 0xFF.
 //
 // OAM has two extra ports: the OAM DMA writes the sprite list into it, and
@@ -29,9 +33,8 @@
 module bus_system #(
     parameter string ROM_INIT_FILE  = "rom.mem",
     parameter string VRAM_INIT_FILE = "",         // optional picture to preload into video RAM
-    parameter int    ROM_BANKS      = 2,          // 16 KB ROM banks (power of 2, 2 = 32 KB)
-    parameter int    MBC_TYPE       = 0,          // bank switching chip: 0 none, 1 MBC1, 3 MBC3, 5 MBC5
-    parameter int    RAM_BANKS      = 0,          // 8 KB cartridge RAM banks (0, 1, 2, 4, 8 or 16)
+    parameter int    ROM_BANKS      = 2,          // size of the ROM memory, 16 KB banks (power of 2, 2 = 32 KB)
+    parameter int    RAM_BANKS      = 0,          // size of the cartridge RAM, 8 KB banks (0, 1, 2, 4, 8 or 16)
     parameter int    CLK_HZ         = 100_000_000 // clk frequency, for the MBC3 clock
 )(
     input  logic        clk,
@@ -68,13 +71,20 @@ module bus_system #(
     output logic [7:0]  ie_wdata,
     input  logic [7:0]  ie_rdata,       // must be registered (see TIMING RULE)
 
-    // Debug flag from the decoder (never fires with the standard map)
-    output logic        decode_error
+    // ---- The cartridge: what kind it is (from cart_config.sv) ----
+    input  logic [2:0]  cfg_mbc_type,   // 0 none, 1 MBC1, 3 MBC3, 5 MBC5
+    input  logic [8:0]  cfg_rom_mask,   // ROM banks in the game - 1
+    input  logic        cfg_ram_present,
+    input  logic [3:0]  cfg_ram_mask,   // RAM banks in the game - 1
 
-    // Runtime ROM loader write interface
+    // ---- ROM loader: rewrites the ROM, and clears the cartridge RAM for the new game ----
     input  logic                           load_we,
     input  logic [$clog2(ROM_BANKS)+13:0]  load_addr,
-    input  logic [7:0]                     load_data
+    input  logic [7:0]                     load_data,
+    input  logic                           ram_clear,
+
+    // Debug flag from the decoder (never fires with the standard map)
+    output logic        decode_error
 );
 
     localparam int NUM_SLAVES = 9;
@@ -126,11 +136,11 @@ module bus_system #(
     logic [7:0] rtc_rdata;
 
     cart_mapper #(
-        .MBC_TYPE(MBC_TYPE),
         .CLK_HZ  (CLK_HZ)
     ) mapper (
         .clk         (clk),
         .rst         (rst),
+        .mbc_type    (cfg_mbc_type),
         .we          (slave_we[SLAVE_ROM]),
         .reg_sel     (slave_offset[14:12]),
         .wdata       (master_wdata),
@@ -151,10 +161,11 @@ module bus_system #(
         .addr    (slave_offset[14:0]),
         .bank_lo (rom_bank_lo),
         .bank_hi (rom_bank_hi),
+        .rom_mask(cfg_rom_mask),
         .rdata   (rom_rdata),
-        .load_we,
-        .load_addr,
-        .load_data
+        .load_we   (load_we),
+        .load_addr (load_addr),
+        .load_data (load_data)
     );
 
     cart_ram #(
@@ -162,7 +173,10 @@ module bus_system #(
     ) cart_ram_i (
         .clk   (clk),
         .we    (slave_we[SLAVE_EXTERNAL_RAM] && !rtc_sel),
-        .en    (ram_en),
+        .en       (ram_en),
+        .present  (cfg_ram_present),
+        .ram_mask (cfg_ram_mask),
+        .clear    (ram_clear),
         .bank  (ram_bank),
         .addr  (slave_offset[12:0]),
         .wdata (master_wdata),

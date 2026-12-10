@@ -33,20 +33,28 @@
 //            uses (real: 4.194 MHz).
 
 module gb_top #(
-    parameter string ROM_INIT_FILE  = "tetris.mem",   // program the CPU runs
-    parameter string VRAM_INIT_FILE = "demo_vram.mem",     // picture preloaded into video RAM
-    // The cartridge: these must match the game in ROM_INIT_FILE
-    //   game              ROM_INIT_FILE        ROM_BANKS  MBC_TYPE  RAM_BANKS
-    //   demo / Tetris     tetris.mem           2          0         0
-    //   Super Mario Land  SuperMarioLand.mem   4          1         0
-    // ROM_BANKS = the .gb file size / 16 KB.
-    // MBC_TYPE comes from the cartridge type byte at 0147 in the ROM header:
+    // THE BUILT-IN GAME: the board plays this until another one is sent over the
+    // USB cable (scripts/loadgame.ps1). INIT_* describe it (what cart_config.sv
+    // would work out from its header):
+    //   game              ROM_INIT_FILE        INIT_ROM_BANKS  INIT_MBC_TYPE  INIT_RAM_BANKS
+    //   Tetris            tetris.mem           2               0              0
+    //   Super Mario Land  SuperMarioLand.mem   4               1              0
+    // INIT_ROM_BANKS = the .gb file size / 16 KB.
+    // INIT_MBC_TYPE comes from the cartridge type byte at 0147 in the ROM header:
     //   00 -> 0 (none)   01-03 -> 1 (MBC1)   0F-13 -> 3 (MBC3, with clock)   19-1E -> 5 (MBC5)
-    // RAM_BANKS comes from the RAM size byte at 0149: 00 -> 0, 02 -> 1, 03 -> 4,
-    //   04 -> 16, 05 -> 8 (banks of 8 KB). 01 is a 2 KB RAM: use 1.
-    parameter int    ROM_BANKS      = 2,
-    parameter int    MBC_TYPE       = 0,
-    parameter int    RAM_BANKS      = 0,
+    // INIT_RAM_BANKS comes from the RAM size byte at 0149: 00 -> 0, 01-02 -> 1,
+    //   03 -> 4, 05 -> 8, 04 -> 16 (banks of 8 KB).
+    parameter string ROM_INIT_FILE  = "tetris.mem",
+    parameter string VRAM_INIT_FILE = "",                  // optional picture preloaded into video RAM
+    parameter int    INIT_ROM_BANKS = 2,
+    parameter int    INIT_MBC_TYPE  = 0,
+    parameter int    INIT_RAM_BANKS = 0,
+    // THE SIZE OF THE MEMORIES (what a loaded game has to fit in). A byte-wide
+    // ROM takes 4 KB per block RAM and the board has 135, so 16 banks (256 KB)
+    // is the practical maximum; a game bigger than ROM_BANKS * 16 KB is refused.
+    parameter int    ROM_BANKS      = 16,     // 256 KB of cartridge ROM
+    parameter int    RAM_BANKS      = 4,      // 32 KB of cartridge RAM
+    parameter int    UART_CLKS_PER_BIT = 100,  // 100 MHz / 1,000,000 baud
     // Simulation speed-ups (leave the defaults for the board):
     parameter int    CE_DIV         = 48,     // clocks per cpu_ce; must be even
     parameter int    SERIAL_TICKS   = 4096    // machine cycles per serial byte
@@ -68,10 +76,9 @@ module gb_top #(
     output logic        VGA_HS,
     output logic        VGA_VS,
     output logic        AUD_PWM,       // sound: PWM into the board's filter and amplifier
-    output logic        AUD_SD         // amplifier on
-
-    input  logic UART_TXD_IN,     // the serial line the FPGA receives on
-    output logic UART_RXD_OUT,    // the line it answers on
+    output logic        AUD_SD,        // amplifier on
+    input  logic        UART_TXD_IN,   // USB serial cable, from the PC (named for the PC's side)
+    output logic        UART_RXD_OUT   // ... and back to the PC
 );
 
     // ---------------------------------------------------------------
@@ -80,14 +87,17 @@ module gb_top #(
     logic [1:0] rst_sync = 2'b11;
     logic [5:0] sw_meta  = 6'b000000;
     logic [5:0] sw_sync  = 6'b000000;
-    logic       rst;
+    logic       rst_btn;       // the reset button, synchronized
+    logic       rst;           // the whole Game Boy's reset: the button, or a game loading
+    logic       loading;       // the ROM loader is storing a game (rom_loader.sv)
 
     always_ff @(posedge CLK100MHZ) begin
         rst_sync <= {rst_sync[0], ~CPU_RESETN};
         sw_meta  <= SW[5:0];
         sw_sync  <= sw_meta;
     end
-    assign rst = rst_sync[1];
+    assign rst_btn = rst_sync[1];
+    assign rst     = rst_btn | loading;   // the Game Boy is held in reset while a game loads
 
     // ---------------------------------------------------------------
     // Clock enables
@@ -113,27 +123,54 @@ module gb_top #(
     logic        cpu_halted;
     logic [15:0] cpu_pc;
 
+    // ---------------------------------------------------------------
+    // Game loader: a game sent over the USB serial cable replaces the one in
+    // ROM memory, and cart_config works out its mapper, size and RAM from the
+    // header, so no rebuild is needed to change game.
+    // ---------------------------------------------------------------
+    localparam int LOAD_AW = $clog2(ROM_BANKS) + 14;
 
-    logic       loading, load_we;
-    logic [18:0] load_addr;
-    logic [7:0]  load_data;
-    logic        rst_btn;
-    assign rst_btn = rst_sync[1];          // the old reset (button, synchronized)
-    assign rst     = rst_btn | loading;    // the Game Boy is held in reset while a ROM loads
+    logic                load_we;
+    logic [LOAD_AW-1:0]  load_addr;
+    logic [7:0]          load_data;
+    logic [23:0]         load_len;
 
     rom_loader #(
-        .CLKS_PER_BIT(100),
-        .ADDR_W(19), 
-        .ROM_BYTES(524288)
+        .CLKS_PER_BIT (UART_CLKS_PER_BIT),
+        .ADDR_W       (LOAD_AW),
+        .ROM_BYTES    (ROM_BANKS * 16384)
     ) u_loader (
-        .clk(CLK100MHZ), 
-        .rst(rst_btn), 
-        .rx(UART_TXD_IN), 
-        .tx(UART_RXD_OUT),
-        .loading(loading), 
-        .rom_we(ld_we), 
-        .rom_waddr(ld_addr), 
-        .rom_wdata(ld_data)
+        .clk       (CLK100MHZ),
+        .rst       (rst_btn),
+        .rx        (UART_TXD_IN),
+        .tx        (UART_RXD_OUT),
+        .loading   (loading),
+        .rom_len   (load_len),
+        .rom_we    (load_we),
+        .rom_waddr (load_addr),
+        .rom_wdata (load_data)
+    );
+
+    logic [2:0] cfg_mbc_type;
+    logic [8:0] cfg_rom_mask;
+    logic       cfg_ram_present;
+    logic [3:0] cfg_ram_mask;
+
+    cart_config #(
+        .ADDR_W         (LOAD_AW),
+        .INIT_MBC_TYPE  (INIT_MBC_TYPE),
+        .INIT_ROM_BANKS (INIT_ROM_BANKS),
+        .INIT_RAM_BANKS (INIT_RAM_BANKS)
+    ) u_cart_cfg (
+        .clk         (CLK100MHZ),
+        .load_we     (load_we),
+        .load_addr   (load_addr),
+        .load_data   (load_data),
+        .rom_len     (load_len),
+        .mbc_type    (cfg_mbc_type),
+        .rom_mask    (cfg_rom_mask),
+        .ram_present (cfg_ram_present),
+        .ram_mask    (cfg_ram_mask)
     );
 
     cpu u_cpu (
@@ -175,7 +212,6 @@ module gb_top #(
         .ROM_INIT_FILE  (ROM_INIT_FILE),
         .VRAM_INIT_FILE (VRAM_INIT_FILE),
         .ROM_BANKS      (ROM_BANKS),
-        .MBC_TYPE       (MBC_TYPE),
         .RAM_BANKS      (RAM_BANKS),
         .CLK_HZ         (100_000_000)
     ) u_bus (
@@ -200,6 +236,14 @@ module gb_top #(
         .ie_we          (ie_we),
         .ie_wdata       (ie_wdata),
         .ie_rdata       (ie_rdata),
+        .cfg_mbc_type    (cfg_mbc_type),
+        .cfg_rom_mask    (cfg_rom_mask),
+        .cfg_ram_present (cfg_ram_present),
+        .cfg_ram_mask    (cfg_ram_mask),
+        .load_we         (load_we),
+        .load_addr       (load_addr),
+        .load_data       (load_data),
+        .ram_clear       (loading),
         .decode_error   (bus_error)
     );
 

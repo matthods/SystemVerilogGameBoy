@@ -9,6 +9,16 @@
 
     The FPGA must already be programmed with a bitstream that contains the loader.
 
+    WHAT THE DESIGN CAN RUN
+      ROM size   up to 256 KB (16 banks of 16 KB); the board has no room for more.
+      Chips      none (32 KB games), MBC1, MBC3 (with clock), MBC5.
+      RAM        up to 32 KB of cartridge RAM. A game that wants more shares the
+                 first 32 KB. Not supported: MBC2 and other chips; the game loads but
+                 will probably not run properly.
+    The design reads the chip type and RAM size from the ROM header itself, and the
+    cartridge RAM is cleared every time a game is loaded. (Nothing is kept across
+    power-off yet: there are no battery saves.)
+
 .PARAMETER Rom
     Path to the .gb file.
 
@@ -20,15 +30,20 @@
 .PARAMETER Baud
     Serial speed. It must match the FPGA design: 1000000 with a 100 MHz clock.
 
-.EXAMPLE
-    scripts\load.ps1 roms\tetris.gb
+.PARAMETER DumpTo
+    Do not use the serial port. Write the exact bytes the script would send (the
+    5-byte header followed by the ROM) to this file and stop. The simulation
+    (sim/tb_gb_top_loader_file.sv) feeds such a file to the design.
 
 .EXAMPLE
-    scripts\load.ps1 roms\tetris.gb -Port COM5
+    scripts\loadgame.ps1 roms\tetris.gb
+
+.EXAMPLE
+    scripts\loadgame.ps1 roms\tetris.gb -Port COM5
 
 .NOTES
     If PowerShell refuses to run the script, use:
-    powershell -ExecutionPolicy Bypass -File scripts\load.ps1 roms\tetris.gb
+    powershell -ExecutionPolicy Bypass -File scripts\loadgame.ps1 roms\tetris.gb
 #>
 [CmdletBinding()]
 param(
@@ -39,7 +54,9 @@ param(
 
     [int]$Baud = 1000000,
 
-    [int]$TimeoutSec = 10
+    [int]$TimeoutSec = 10,
+
+    [string]$DumpTo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,8 +74,9 @@ $len = $data.Length
 if ($len -lt 0x150) {
     throw "$romPath is only $len bytes, too small to be a Game Boy ROM."
 }
-if ($len -gt 0xFFFFFF) {
-    throw "$romPath is larger than 16 MB, which the loader cannot handle."
+$maxBytes = 262144      # ROM_BANKS * 16 KB in rtl/gb_top.sv
+if ($len -gt $maxBytes) {
+    throw ("{0} is {1:N0} bytes. The design has room for {2:N0} bytes (256 KB) of ROM." -f $romPath, $len, $maxBytes)
 }
 
 # The ROM header: title at 0134-0143, cartridge type at 0147, ROM size code at 0148
@@ -69,9 +87,12 @@ for ($i = 0x134; $i -le 0x143; $i++) {
 }
 $cartType = [int]$data[0x147]
 $sizeCode = [int]$data[0x148]
+$ramCode  = [int]$data[0x149]
 
 $typeNames = @{
     0x00 = 'ROM only'
+    0x08 = 'ROM+RAM'
+    0x09 = 'ROM+RAM+battery'
     0x01 = 'MBC1'
     0x02 = 'MBC1+RAM'
     0x03 = 'MBC1+RAM+battery'
@@ -99,11 +120,41 @@ Write-Host ("ROM:   {0} ({1:N0} bytes)" -f (Split-Path -Leaf $romPath), $len)
 Write-Host ("Title: {0}" -f $title)
 Write-Host ("Type:  {0}" -f $typeText)
 
+# Chips the design implements: none, MBC1, MBC3, MBC5
+$supported = ($cartType -eq 0x00) -or (($cartType -ge 0x01) -and ($cartType -le 0x03)) -or
+             (($cartType -ge 0x0F) -and ($cartType -le 0x13)) -or (($cartType -ge 0x19) -and ($cartType -le 0x1E))
+if (-not $supported) {
+    Write-Warning ("This design has no {0} chip. The game will load, but it will probably not run properly." -f $typeText)
+}
+if ($ramCode -eq 0x04) {
+    Write-Warning "This game has 128 KB of cartridge RAM. The design has 32 KB, so the banks are shared."
+}
+
 if ($sizeCode -le 8) {
     $expected = 32768 -shl $sizeCode
     if ($expected -ne $len) {
         Write-Warning ("The header says {0:N0} bytes but the file is {1:N0} bytes." -f $expected, $len)
     }
+}
+
+# ---------------------------------------------------------------
+# The bytes that go over the cable: A5 5A, the size as 3 bytes (high byte
+# first), then the ROM.
+# ---------------------------------------------------------------
+$header = [byte[]]@(
+    0xA5, 0x5A,
+    (($len -shr 16) -band 0xFF),
+    (($len -shr 8) -band 0xFF),
+    ($len -band 0xFF)
+)
+
+if ($DumpTo) {
+    $stream = New-Object byte[] ($header.Length + $len)
+    [Array]::Copy($header, 0, $stream, 0, $header.Length)
+    [Array]::Copy($data, 0, $stream, $header.Length, $len)
+    [System.IO.File]::WriteAllBytes($DumpTo, $stream)
+    Write-Host ("Wrote the {0:N0} bytes that would be sent to {1}" -f $stream.Length, $DumpTo)
+    return
 }
 
 # ---------------------------------------------------------------
@@ -140,13 +191,6 @@ try {
 try {
     $sp.DiscardInBuffer()
 
-    $header = [byte[]]@(
-        0xA5, 0x5A,
-        (($len -shr 16) -band 0xFF),
-        (($len -shr 8) -band 0xFF),
-        ($len -band 0xFF)
-    )
-
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $sp.Write($header, 0, $header.Length)
 
@@ -173,7 +217,7 @@ try {
     try {
         $ack = $sp.ReadByte()
     } catch [System.TimeoutException] {
-        throw "No answer from the FPGA within $TimeoutSec seconds. Is the board programmed with the design that contains the ROM loader?"
+        throw "No answer from the FPGA within $TimeoutSec seconds. Is the board programmed with the design that contains the ROM loader (gb_top)?"
     }
 
     $timer.Stop()

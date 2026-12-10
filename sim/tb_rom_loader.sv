@@ -34,6 +34,7 @@ module tb_rom_loader;
     logic fpga_tx;
 
     logic              loading;
+    logic [23:0]       rom_len;
     logic              rom_we;
     logic [ADDR_W-1:0] rom_waddr;
     logic [7:0]        rom_wdata;
@@ -49,6 +50,7 @@ module tb_rom_loader;
         .rx        (pc_tx),
         .tx        (fpga_tx),
         .loading   (loading),
+        .rom_len   (rom_len),
         .rom_we    (rom_we),
         .rom_waddr (rom_waddr),
         .rom_wdata (rom_wdata)
@@ -149,6 +151,7 @@ module tb_rom_loader;
             end
         join
         if (!loading_seen_mid) fail("loading should be 1 in the middle of a load");
+        if (rom_len !== 24'd1000) fail($sformatf("rom_len = %0d, expected 1000", rom_len));
         expect_answer(8'h4B, "load of 1000 bytes");
         if (loading) fail("loading should be 0 after the load");
         for (int i = 0; i < 1000; i++)
@@ -164,6 +167,7 @@ module tb_rom_loader;
         send_byte(8'h00); send_byte(8'h00); send_byte(8'd20);
         for (int i = 0; i < 20; i++) send_byte(data_byte(i, 2));
         expect_answer(8'h4B, "load after noise");
+        if (rom_len !== 24'd20) fail($sformatf("rom_len = %0d after second load, expected 20", rom_len));
         for (int i = 0; i < 20; i++)
             if (rom_model[i] !== data_byte(i, 2))
                 fail($sformatf("after noise: ROM[%0d] = %02h, expected %02h", i, rom_model[i], data_byte(i, 2)));

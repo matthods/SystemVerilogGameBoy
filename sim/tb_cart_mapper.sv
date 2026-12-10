@@ -60,7 +60,6 @@ module mbc_case #(
     bus_system #(
         .ROM_INIT_FILE ("no_rom_file.mem"),
         .ROM_BANKS     (ROM_BANKS),
-        .MBC_TYPE      (MBC_TYPE),
         .RAM_BANKS     (RAM_BANKS),
         .CLK_HZ        (CLK_HZ)
     ) dut (
@@ -85,6 +84,14 @@ module mbc_case #(
         .ie_we          (),
         .ie_wdata       (),
         .ie_rdata       (8'hFF),
+        .cfg_mbc_type    (3'(MBC_TYPE)),
+        .cfg_rom_mask    (9'(ROM_BANKS - 1)),
+        .cfg_ram_present (RAM_BANKS > 0),
+        .cfg_ram_mask    (RAM_BANKS > 0 ? 4'(RAM_BANKS - 1) : 4'd0),
+        .load_we         (1'b0),
+        .load_addr       ('0),
+        .load_data       (8'h00),
+        .ram_clear       (1'b0),
         .decode_error   ()
     );
 

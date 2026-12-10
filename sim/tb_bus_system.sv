@@ -72,6 +72,14 @@ module tb_bus_system;
         .ie_we          (ie_we),
         .ie_wdata       (ie_wdata),
         .ie_rdata       (ie_rdata),
+        .cfg_mbc_type    (3'd0),          // plain 32 KB cartridge
+        .cfg_rom_mask    (9'd1),
+        .cfg_ram_present (1'b0),
+        .cfg_ram_mask    (4'd0),
+        .load_we         (1'b0),
+        .load_addr       ('0),
+        .load_data       (8'h00),
+        .ram_clear       (1'b0),
         .decode_error   (err)
     );
 

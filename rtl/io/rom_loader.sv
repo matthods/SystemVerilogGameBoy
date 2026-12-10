@@ -1,6 +1,6 @@
 // rom_loader.sv
 // Lets the PC replace the game in the cartridge ROM over the USB serial cable,
-// without rebuilding the FPGA design. scripts/load.ps1 is the PC side.
+// without rebuilding the FPGA design. scripts/loadgame.ps1 is the PC side.
 //
 // PROTOCOL (everything is bytes on the serial line, 1,000,000 baud, 8N1)
 //   PC sends:   A5 5A  LL LL LL   <data bytes ...>
@@ -16,7 +16,9 @@
 // Anything before the A5 5A marker is ignored, so line noise is harmless.
 //
 // The ROM write port (rom_we / rom_waddr / rom_wdata) goes to a second,
-// write-only port on the cartridge ROM memory.
+// write-only port on the cartridge ROM memory. rom_len is the size the PC
+// announced; it is valid from the first byte stored and cart_config.sv uses it
+// (and the header bytes passing through the write port) to set up the mapper.
 
 module rom_loader #(
     parameter int CLKS_PER_BIT = 100,           // 100 MHz / 1,000,000 baud
@@ -31,6 +33,7 @@ module rom_loader #(
     output logic              tx,                // serial line to the PC
 
     output logic              loading,
+    output logic [23:0]       rom_len,           // size of the game being loaded, in bytes
     output logic              rom_we,            // one-clock write pulses
     output logic [ADDR_W-1:0] rom_waddr,
     output logic [7:0]        rom_wdata
@@ -81,6 +84,8 @@ module rom_loader #(
     logic [31:0] idle_cnt;
 
     wire [23:0] len_full = {len[23:8], rx_data};   // valid in S_L0
+
+    assign rom_len = len;
 
     always_ff @(posedge clk) begin
         tx_send <= 1'b0;

@@ -32,6 +32,7 @@ module tb_gb_top_frame;
         .BTNC       (1'b0),
         .PS2_CLK    (1'b1), // keyboard idle
         .PS2_DATA   (1'b1),
+        .UART_TXD_IN (1'b1),      // serial cable idle (no game being loaded)
         .LED        (led),
         .VGA_R      (vga_r),
         .VGA_G      (vga_g),

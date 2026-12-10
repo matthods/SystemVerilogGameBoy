@@ -4,12 +4,15 @@
 // banks. The CPU talks to it by WRITING to the ROM address range (the ROM
 // itself ignores writes); the write address picks the register.
 //
-// MBC_TYPE selects the chip (the cartridge type byte at 0147 in the ROM header
-// says which one the game has):
+// mbc_type selects the chip. It is an INPUT so the cartridge can be changed
+// while the FPGA runs (a game loaded over the serial cable, see rom_loader.sv
+// and cart_config.sv, brings its own chip). The cartridge type byte at 0147 in
+// the ROM header says which one a game has:
 //   0  none         32 KB game, nothing to switch (header 00)
 //   1  MBC1         up to 2 MB ROM, 32 KB RAM       (header 01-03)
 //   3  MBC3         up to 2 MB ROM, 32 KB RAM, clock (header 0F-13)
 //   5  MBC5         up to 8 MB ROM, 128 KB RAM      (header 19-1E)
+// It should only change while rst is high.
 //
 // REGISTERS (what a write to each address range does)
 //
@@ -41,11 +44,11 @@
 // The clock is not reset.
 
 module cart_mapper #(
-    parameter int MBC_TYPE = 0,
-    parameter int CLK_HZ   = 100_000_000     // for the MBC3 clock
+    parameter int CLK_HZ = 100_000_000       // for the MBC3 clock
 )(
     input  logic       clk,
     input  logic       rst,
+    input  logic [2:0] mbc_type,      // 0 none, 1 MBC1, 3 MBC3, 5 MBC5
 
     // Writes to 0000-7FFF from the bus
     input  logic       we,
@@ -88,17 +91,17 @@ module cart_mapper #(
             b3 <= 7'd1;  b5 <= 9'd1;
             ramb <= 4'd0;  ram_on <= 1'b0;  latch_arm <= 1'b0;
         end else if (we) begin
-            if (MBC_TYPE == 1) begin
+            if (mbc_type == 3'd1) begin
                 if (in_enable)               ram_on <= (wdata[3:0] == 4'hA);
                 if (in_bank1 || in_bank1h)   b1     <= (wdata[4:0] == 5'd0) ? 5'd1 : wdata[4:0];
                 if (in_bank2)                b2     <= wdata[1:0];
                 if (in_mode)                 mode   <= wdata[0];
-            end else if (MBC_TYPE == 3) begin
+            end else if (mbc_type == 3'd3) begin
                 if (in_enable)               ram_on <= (wdata[3:0] == 4'hA);
                 if (in_bank1 || in_bank1h)   b3     <= (wdata[6:0] == 7'd0) ? 7'd1 : wdata[6:0];
                 if (in_bank2)                ramb   <= wdata[3:0];
                 if (in_mode)                 latch_arm <= (wdata == 8'h00);
-            end else if (MBC_TYPE == 5) begin
+            end else if (mbc_type == 3'd5) begin
                 if (in_enable)               ram_on <= (wdata == 8'h0A);
                 if (in_bank1)                b5[7:0] <= wdata;
                 if (in_bank1h)               b5[8]   <= wdata[0];
@@ -113,19 +116,19 @@ module cart_mapper #(
         rom_bank_hi = 9'd1;
         ram_bank    = 4'd0;
         ram_en      = 1'b0;
-        case (MBC_TYPE)
-            1: begin
+        case (mbc_type)
+            3'd1: begin
                 rom_bank_lo = mode ? {2'b00, b2, 5'd0} : 9'd0;
                 rom_bank_hi = {2'b00, b2, b1};
                 ram_bank    = {2'b00, mode ? b2 : 2'd0};
                 ram_en      = ram_on;
             end
-            3: begin
+            3'd3: begin
                 rom_bank_hi = {2'b00, b3};
                 ram_bank    = ramb;
                 ram_en      = ram_on;
             end
-            5: begin
+            3'd5: begin
                 rom_bank_hi = b5;
                 ram_bank    = ramb;
                 ram_en      = ram_on;
@@ -135,23 +138,20 @@ module cart_mapper #(
     end
 
     // ---------------- MBC3 clock ----------------
-    generate
-        if (MBC_TYPE == 3) begin : with_rtc
-            assign rtc_sel = ram_on && (ramb >= 4'h8) && (ramb <= 4'hC);
+    // The clock hardware is always there; only an MBC3 cartridge can see it.
+    logic [7:0] clock_rdata;
 
-            rtc #(.CLK_HZ(CLK_HZ)) clock (
-                .clk    (clk),
-                .wr     (ram_we && rtc_sel),
-                .wr_sel (ramb[2:0]),
-                .wdata  (wdata),
-                .latch  (latch),
-                .rd_sel (ramb[2:0]),
-                .rdata  (rtc_rdata)
-            );
-        end else begin : no_rtc
-            assign rtc_sel   = 1'b0;
-            assign rtc_rdata = 8'hFF;
-        end
-    endgenerate
+    assign rtc_sel   = (mbc_type == 3'd3) && ram_on && (ramb >= 4'h8) && (ramb <= 4'hC);
+    assign rtc_rdata = (mbc_type == 3'd3) ? clock_rdata : 8'hFF;
+
+    rtc #(.CLK_HZ(CLK_HZ)) clock (
+        .clk    (clk),
+        .wr     (ram_we && rtc_sel),
+        .wr_sel (ramb[2:0]),
+        .wdata  (wdata),
+        .latch  (latch && (mbc_type == 3'd3)),
+        .rd_sel (ramb[2:0]),
+        .rdata  (clock_rdata)
+    );
 
 endmodule
