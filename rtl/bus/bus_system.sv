@@ -70,6 +70,11 @@ module bus_system #(
 
     // Debug flag from the decoder (never fires with the standard map)
     output logic        decode_error
+
+    // Runtime ROM loader write interface
+    input  logic                           load_we,
+    input  logic [$clog2(ROM_BANKS)+13:0]  load_addr,
+    input  logic [7:0]                     load_data
 );
 
     localparam int NUM_SLAVES = 9;
@@ -146,7 +151,10 @@ module bus_system #(
         .addr    (slave_offset[14:0]),
         .bank_lo (rom_bank_lo),
         .bank_hi (rom_bank_hi),
-        .rdata   (rom_rdata)
+        .rdata   (rom_rdata),
+        .load_we,
+        .load_addr,
+        .load_data
     );
 
     cart_ram #(

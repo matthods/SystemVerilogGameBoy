@@ -69,6 +69,9 @@ module gb_top #(
     output logic        VGA_VS,
     output logic        AUD_PWM,       // sound: PWM into the board's filter and amplifier
     output logic        AUD_SD         // amplifier on
+
+    input  logic UART_TXD_IN,     // the serial line the FPGA receives on
+    output logic UART_RXD_OUT,    // the line it answers on
 );
 
     // ---------------------------------------------------------------
@@ -109,6 +112,29 @@ module gb_top #(
     logic [4:0]  irq_pending, irq_ack;
     logic        cpu_halted;
     logic [15:0] cpu_pc;
+
+
+    logic       loading, load_we;
+    logic [18:0] load_addr;
+    logic [7:0]  load_data;
+    logic        rst_btn;
+    assign rst_btn = rst_sync[1];          // the old reset (button, synchronized)
+    assign rst     = rst_btn | loading;    // the Game Boy is held in reset while a ROM loads
+
+    rom_loader #(
+        .CLKS_PER_BIT(100),
+        .ADDR_W(19), 
+        .ROM_BYTES(524288)
+    ) u_loader (
+        .clk(CLK100MHZ), 
+        .rst(rst_btn), 
+        .rx(UART_TXD_IN), 
+        .tx(UART_RXD_OUT),
+        .loading(loading), 
+        .rom_we(ld_we), 
+        .rom_waddr(ld_addr), 
+        .rom_wdata(ld_data)
+    );
 
     cpu u_cpu (
         .clk         (CLK100MHZ),
