@@ -1,8 +1,9 @@
 // gb_top.sv
 // Top level: connects the CPU, the memory system, the PPU, and the VGA output.
 //
-//   CPU  <-->  bus_system (decoder + ROM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
+//   CPU  <-->  bus_system (decoder + ROM with MBC1/3/5 bank switching, cartridge RAM, VRAM, WRAM, OAM, HRAM)  <-->  io_router --> PPU registers
 //                                                                          \-> io_misc (joypad, timer, serial, IF, IE)
+//   apu (inside io_misc): FF10-FF3F, four sound channels --> audio_pwm --> AUD_PWM
 //   PPU --> ppu_render (bg_fetch, then sprite_engine) --> framebuffer --> scaler --> VGA
 //   oam_dma: FF46 copies the sprite list into OAM, sharing the bus with the CPU
 //
@@ -10,6 +11,7 @@
 //   SW[2] = 0 : VGA shows the test pattern chosen by SW[1:0]
 //   SW[2] = 1 : VGA shows the Game Boy screen (160x144, scaled 3x, centered)
 //   SW[3] = 1 : gray palette instead of Game Boy green
+//   SW[5:4]   : sound volume  00 = quarter (default), 01 = half, 10 = full, 11 = off
 // LEDs show the CPU's program counter. The red CPU RESET button restarts.
 //
 // GAME BOY BUTTONS (the board and a keyboard both work, at the same time)
@@ -33,13 +35,25 @@
 module gb_top #(
     parameter string ROM_INIT_FILE  = "tetris.mem",   // program the CPU runs
     parameter string VRAM_INIT_FILE = "demo_vram.mem",     // picture preloaded into video RAM
+    // The cartridge: these must match the game in ROM_INIT_FILE
+    //   game              ROM_INIT_FILE        ROM_BANKS  MBC_TYPE  RAM_BANKS
+    //   demo / Tetris     tetris.mem           2          0         0
+    //   Super Mario Land  SuperMarioLand.mem   4          1         0
+    // ROM_BANKS = the .gb file size / 16 KB.
+    // MBC_TYPE comes from the cartridge type byte at 0147 in the ROM header:
+    //   00 -> 0 (none)   01-03 -> 1 (MBC1)   0F-13 -> 3 (MBC3, with clock)   19-1E -> 5 (MBC5)
+    // RAM_BANKS comes from the RAM size byte at 0149: 00 -> 0, 02 -> 1, 03 -> 4,
+    //   04 -> 16, 05 -> 8 (banks of 8 KB). 01 is a 2 KB RAM: use 1.
+    parameter int    ROM_BANKS      = 2,
+    parameter int    MBC_TYPE       = 0,
+    parameter int    RAM_BANKS      = 0,
     // Simulation speed-ups (leave the defaults for the board):
     parameter int    CE_DIV         = 48,     // clocks per cpu_ce; must be even
     parameter int    SERIAL_TICKS   = 4096    // machine cycles per serial byte
 )(
     input  logic        CLK100MHZ,
     input  logic        CPU_RESETN,    // red button, active low
-    input  logic [15:0] SW,            // [3:0] display options, [15:13] Start/Select/B
+    input  logic [15:0] SW,            // [3:0] display, [5:4] volume, [15:13] Start/Select/B
     input  logic        BTNU,          // D-pad
     input  logic        BTND,
     input  logic        BTNL,
@@ -52,20 +66,22 @@ module gb_top #(
     output logic [3:0]  VGA_G,
     output logic [3:0]  VGA_B,
     output logic        VGA_HS,
-    output logic        VGA_VS
+    output logic        VGA_VS,
+    output logic        AUD_PWM,       // sound: PWM into the board's filter and amplifier
+    output logic        AUD_SD         // amplifier on
 );
 
     // ---------------------------------------------------------------
     // Reset and switch synchronizers (2 flip-flops in a row)
     // ---------------------------------------------------------------
     logic [1:0] rst_sync = 2'b11;
-    logic [3:0] sw_meta  = 4'b0000;
-    logic [3:0] sw_sync  = 4'b0000;
+    logic [5:0] sw_meta  = 6'b000000;
+    logic [5:0] sw_sync  = 6'b000000;
     logic       rst;
 
     always_ff @(posedge CLK100MHZ) begin
         rst_sync <= {rst_sync[0], ~CPU_RESETN};
-        sw_meta  <= SW[3:0];
+        sw_meta  <= SW[5:0];
         sw_sync  <= sw_meta;
     end
     assign rst = rst_sync[1];
@@ -76,7 +92,7 @@ module gb_top #(
     // With CE_DIV = 48: counts 0 .. 47, cpu_ce on 47, dot_ce on 23 and 47.
     // A smaller CE_DIV runs everything faster but keeps the same ratios.
     logic [$clog2(CE_DIV)-1:0] ce_cnt = '0;
-    logic       cpu_ce, dot_ce;
+    logic cpu_ce, dot_ce;
 
     always_ff @(posedge CLK100MHZ)
         ce_cnt <= (ce_cnt == CE_DIV - 1) ? '0 : ce_cnt + 1'b1;
@@ -131,9 +147,14 @@ module gb_top #(
 
     bus_system #(
         .ROM_INIT_FILE  (ROM_INIT_FILE),
-        .VRAM_INIT_FILE (VRAM_INIT_FILE)
+        .VRAM_INIT_FILE (VRAM_INIT_FILE),
+        .ROM_BANKS      (ROM_BANKS),
+        .MBC_TYPE       (MBC_TYPE),
+        .RAM_BANKS      (RAM_BANKS),
+        .CLK_HZ         (100_000_000)
     ) u_bus (
         .clk            (CLK100MHZ),
+        .rst            (rst),
         .master_addr    (dma_bus_rd ? dma_bus_addr : cpu_addr),
         .master_valid   (cpu_rd | cpu_wr | dma_bus_rd),
         .master_wr      (cpu_wr),
@@ -234,6 +255,7 @@ module gb_top #(
     // timer, IF and IE
     // ---------------------------------------------------------------
     logic       mcycle_tick;            // one pulse per Game Boy machine cycle
+    logic [8:0] audio_sample;           // mono sound level from the APU
     logic       serial_tx_valid;        // bytes sent out of the serial port
     logic [7:0] serial_tx_data;         // (testbenches print these)
 
@@ -257,8 +279,31 @@ module gb_top #(
         .irq_ack         (irq_ack),
         .buttons         (gb_buttons),
         .serial_tx_valid (serial_tx_valid),
-        .serial_tx_data  (serial_tx_data)
+        .serial_tx_data  (serial_tx_data),
+        .audio_sample    (audio_sample)
     );
+
+    // ---------------------------------------------------------------
+    // Sound output: the APU's level, scaled by SW[5:4], as a PWM pin
+    // ---------------------------------------------------------------
+    logic [8:0] audio_level;
+
+    always_comb begin
+        case (sw_sync[5:4])
+            2'd0:    audio_level = audio_sample >> 2;
+            2'd1:    audio_level = audio_sample >> 1;
+            2'd2:    audio_level = audio_sample;
+            default: audio_level = 9'd0;
+        endcase
+    end
+
+    audio_pwm u_audio_pwm (
+        .clk   (CLK100MHZ),
+        .level (audio_level),
+        .pwm   (AUD_PWM)
+    );
+
+    assign AUD_SD = 1'b1;
 
     // ---------------------------------------------------------------
     // OAM DMA: a write to FF46 copies XX00-XX9F into OAM (the sprite list)

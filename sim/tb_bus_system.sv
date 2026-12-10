@@ -52,6 +52,7 @@ module tb_bus_system;
 
     bus_system #(.ROM_INIT_FILE("D:/VivadoProjects/SystemVerilogGameBoy/roms/mem/rom.mem")) dut (
         .clk            (clk),
+        .rst            (1'b0),
         .master_addr    (addr),
         .master_valid   (valid),
         .master_wr      (wr),

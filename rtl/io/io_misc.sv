@@ -6,6 +6,7 @@
 //   FF01-FF02   SB SC serial.sv
 //   FF04-FF07   DIV TIMA TMA TAC   timer.sv
 //   FF0F        IF    interrupt_ctrl.sv
+//   FF10-FF3F   sound apu.sv (registers and wave RAM)
 //   FFFF        IE    interrupt_ctrl.sv
 //   anything else reads 0xFF, writes are ignored
 //
@@ -45,7 +46,10 @@ module io_misc #(
 
     // Bytes sent out of the serial port (Blargg test results)
     output logic        serial_tx_valid,
-    output logic [7:0]  serial_tx_data
+    output logic [7:0]  serial_tx_data,
+
+    // Sound: mono level for the PWM output (0 - 480)
+    output logic [8:0]  audio_sample
 );
 
     // ---------------------------------------------------------------
@@ -127,6 +131,24 @@ module io_misc #(
     );
 
     // ---------------------------------------------------------------
+    // Sound
+    // ---------------------------------------------------------------
+    logic [7:0] apu_rdata;
+    logic [3:0] apu_ch_on;
+
+    apu u_apu (
+        .clk      (clk),
+        .rst      (rst),
+        .dot_ce   (dot_ce),
+        .io_addr  (io_addr),
+        .io_we    (io_we),
+        .io_wdata (io_wdata),
+        .io_rdata (apu_rdata),
+        .sample   (audio_sample),
+        .ch_on    (apu_ch_on)
+    );
+
+    // ---------------------------------------------------------------
     // Interrupt controller
     // ---------------------------------------------------------------
     logic [7:0] if_rdata;
@@ -156,8 +178,11 @@ module io_misc #(
 
     always_ff @(posedge clk) io_addr_q <= io_addr;
 
+    wire apu_hit_q = (io_addr_q >= 7'h10) && (io_addr_q <= 7'h3F);
+
     always_comb begin
-        case (io_addr_q)
+        if (apu_hit_q) io_rdata = apu_rdata;
+        else case (io_addr_q)
             7'h00:                     io_rdata = p1_rdata;
             7'h01, 7'h02:              io_rdata = serial_rdata;
             7'h04, 7'h05, 7'h06, 7'h07: io_rdata = timer_rdata;
