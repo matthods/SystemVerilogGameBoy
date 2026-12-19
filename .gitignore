@@ -1,0 +1,32 @@
+# ---- Vivado generated files ----
+vivado/
+.Xil/
+*.jou
+*.log
+*.str
+*.backup.*
+*.pb
+hs_err_pid*
+
+# ---- Simulation output ----
+xsim.dir/
+*.wdb
+*.vcd
+sim/blargg_*.mem
+sim/blargg_summary.txt
+
+# ---- Generated programming files (copy the final .bit somewhere safe for the demo) ----
+*.bit
+
+# Ignore ROMs and memory files everywhere
+*.gb
+*.mem
+
+# Allow test ROMs
+!roms/tests/*.gb
+!roms/tests/*.mem
+
+# ---- Editor and OS clutter ----
+.vscode/
+.DS_Store
+Thumbs.db
