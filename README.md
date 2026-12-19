@@ -38,7 +38,7 @@ Simply put, the ArtixBoy is expected to play most original Game Boy games. When 
 ### 1. Clone the repository
 Open PowerShell and run:
 
-    git clone <https://github.com/matthods/SystemVerilogGameBoy>
+    git clone https://github.com/matthods/SystemVerilogGameBoy
     cd systemverilogGameBoy
 
 ### 2. Add a game
